@@ -11,7 +11,7 @@ rm -rf dist && mkdir -p dist
 # -- source tarball ---------------------------------------------------------------------------
 SRC=dist/anyscan-csv-$V
 mkdir -p "$SRC"
-cp -r anyscan_csv data tests scripts anyscan-csv install.sh README.md LICENSE CHANGELOG.md "$SRC/"
+cp -r anyscan_csv data tests scripts claude anyscan-csv install.sh README.md LICENSE CHANGELOG.md "$SRC/"
 find "$SRC" -name __pycache__ -type d -prune -exec rm -rf {} +
 tar -C dist -czf "dist/anyscan-csv-$V.tar.gz" "anyscan-csv-$V"
 rm -rf "$SRC"

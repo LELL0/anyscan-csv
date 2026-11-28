@@ -40,10 +40,15 @@ class Item:
     def text_values(self) -> list[str]:
         return [r for r, v in zip(self.raw, self.values) if v is None and r != ""]
 
-    def stats(self) -> dict:
-        nums = self.numbers
+    def stats(self, rows: list[int] | None = None) -> dict:
+        """min/avg/max/... over all samples, or only over the sample indexes in rows."""
+        if rows is None:
+            vals, raws = self.values, self.raw
+        else:
+            vals, raws = [self.values[i] for i in rows], [self.raw[i] for i in rows]
+        nums = [v for v in vals if v is not None]
         if not nums:
-            texts = Counter(self.text_values)
+            texts = Counter(r for r, v in zip(raws, vals) if v is None and r != "")
             return {"n": 0, "texts": texts.most_common(5)}
         avg = sum(nums) / len(nums)
         var = sum((x - avg) ** 2 for x in nums) / len(nums)
@@ -56,7 +61,7 @@ class Item:
             "first": nums[0],
             "last": nums[-1],
             "constant": min(nums) == max(nums),
-            "decimals": max((len(r.split(".")[1]) if "." in r else 0) for r in self.raw if r) if any(self.raw) else 0,
+            "decimals": max((len(r.split(".")[1]) if "." in r else 0) for r in raws if r) if any(raws) else 0,
         }
 
 

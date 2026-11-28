@@ -346,5 +346,80 @@ class SyncTests(FakePhone):
         self.assertEqual(len(meta["seen"]), 1)
 
 
+class QueryTests(FakePhone):
+    def setUp(self):
+        super().setUp()
+        for f in sorted(FIX.glob("*.csv")):
+            self.lib.import_file(f)
+
+    def run_cli(self, *args) -> tuple[int, str]:
+        from anyscan_csv import cli
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(args))
+        return code, buf.getvalue()
+
+    def test_resolve_latest_and_ambiguous(self):
+        from anyscan_csv import query
+        self.assertEqual(query.resolve(self.lib, "latest").name, "KIA_26-03-14 09-20-00.csv")
+        self.assertEqual(query.resolve(self.lib, "latest~3").name, "KIA_26-03-14 09-00-00.csv")
+        with self.assertRaises(query.QueryError):
+            query.resolve(self.lib, "latest~9")
+        with self.assertRaises(query.QueryError) as e:
+            query.resolve(self.lib, "KIA")
+        self.assertIn("4 recordings match", str(e.exception))
+
+    def test_pick_items_and_window(self):
+        from anyscan_csv import query
+        rec = self.lib.recording(query.resolve(self.lib, "09-10"))
+        self.assertEqual(query.pick_items(rec, ["rpm", "0"]), [1, 0])
+        self.assertEqual(query.pick_items(rec, ["fuel adaption"]), [5])
+        with self.assertRaises(query.QueryError):
+            query.pick_items(rec, ["boost"])
+        rows = query.window(rec, 10, 20)
+        el = rec.elapsed
+        self.assertTrue(rows and all(10 <= el[i] <= 20 for i in rows))
+        whole = rec.items[1].stats()
+        part = rec.items[1].stats(rows)
+        self.assertEqual(part["n"], len(rows))
+        self.assertLessEqual(part["max"], whole["max"])
+
+    def test_cli_json(self):
+        code, out = self.run_cli("list", "--json")
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(rows[0]["name"], "KIA_26-03-14 09-20-00")
+        code, out = self.run_cli("show", "latest", "--json")
+        d = json.loads(out)
+        self.assertEqual(d["samples"], 308)
+        self.assertEqual(len(d["pauses"]), 1)
+        self.assertTrue(any(h["title"] == "Total fuel trim bank 1" for h in d["hints"]))
+        code, out = self.run_cli("stats", "09-10", "--from", "0", "--to", "10", "-i", "rpm", "--json")
+        d = json.loads(out)
+        self.assertEqual([i["name"] for i in d["items"]], ["Actual engine speed"])
+        self.assertLessEqual(d["window"]["last_s"], 10)
+        code, out = self.run_cli("data", "09-10", "-i", "rpm", "--every", "10", "--format", "json")
+        d = json.loads(out)
+        self.assertEqual(d["columns"], ["time", "elapsed_s", "Actual engine speed (rpm)"])
+        self.assertEqual(len(d["rows"]), 11)
+        code, out = self.run_cli("compare", "09-10", "09-20", "--json")
+        d = json.loads(out)
+        names = [r["name"] for r in d["items"]]
+        self.assertIn("Actual engine speed", names)
+        self.assertIn("Battery voltage", d["only_in_a"])
+        code, out = self.run_cli("set", "09-10", "--car", "Test car", "--notes", "idle")
+        self.assertEqual(self.lib.info("KIA_26-03-14 09-10-00.csv")["car"], "Test car")
+        code, out = self.run_cli("show", "nope", "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("error", json.loads(out))
+        png = Path(self.td.name) / "c.png"
+        code, out = self.run_cli("chart", "latest", "-i", "rpm", "-o", str(png))
+        self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+        code, out = self.run_cli("phone", "--json")
+        d = json.loads(out)
+        self.assertEqual(d[0]["serial"], "FAKE1")
+        self.assertTrue(d[0]["anyscan"])
+
+
 if __name__ == "__main__":
     unittest.main()

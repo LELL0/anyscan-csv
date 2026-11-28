@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 - 2026-11-29
+
+- Command line for scripts and AI assistants, with `--json` on every command:
+  - `show`: details, per-item stats and hints, optionally for a time window and chosen items;
+  - `stats`: per-item stats only;
+  - `data`: the samples as a table, CSV or JSON, with `--every` and `--limit`;
+  - `compare`: two recordings side by side;
+  - `chart`: a PNG of chosen items;
+  - `set`: car and notes;
+  - `import`: add CSV files;
+  - `path`: the library folder.
+- `latest` and `latest~N` work wherever a recording name goes.
+- Claude Code skill (`claude/skills/anyscan-csv`), installed by `install.sh` when `~/.claude` exists.
+- `sync --json`, `phone --json`, `list --json`, `list --car`.
+
 ## 1.0.1 - 2026-11-29
 
 - Coolant hint now reads units written as `deg C` / `deg F` (generic OBD-II recordings), not only `°C`.

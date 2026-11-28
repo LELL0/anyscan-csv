@@ -3,6 +3,7 @@
 #   bash install.sh               install (and start the background service)
 #   bash install.sh --no-service  install without the background service
 #   bash install.sh --uninstall   remove all of it (the library folder and its recordings stay)
+#   A Claude Code skill (claude/skills/anyscan-csv) is copied to ~/.claude/skills when ~/.claude exists.
 set -euo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
 ID=io.github.lell0.AnyScanCSV
@@ -13,6 +14,7 @@ UNIT=$HOME/.config/systemd/user/anyscan-csv-sync.service
 
 if [ "${1:-}" = --uninstall ]; then
   systemctl --user disable --now anyscan-csv-sync.service 2>/dev/null || true
+  rm -rf "$HOME/.claude/skills/anyscan-csv"
   rm -f "$UNIT" "$BIN/anyscan-csv" "$APPS/$ID.desktop" "$ICONS/scalable/apps/$ID.svg" "$ICONS/symbolic/apps/anyscan-chart-symbolic.svg"
   systemctl --user daemon-reload || true
   echo "removed (recordings in ~/Documents/AnyScan Recordings are kept)"
@@ -49,6 +51,11 @@ StartupWMClass=$ID
 DESK
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null && [ -f "$ICONS/index.theme" ] && gtk-update-icon-cache -q "$ICONS" 2>/dev/null || true
+if [ -d "$HOME/.claude" ]; then
+  mkdir -p "$HOME/.claude/skills/anyscan-csv"
+  cp "$DIR/claude/skills/anyscan-csv/SKILL.md" "$HOME/.claude/skills/anyscan-csv/"
+  echo "Claude Code skill: ~/.claude/skills/anyscan-csv (use /anyscan-csv, or just ask about your recordings)"
+fi
 cp "$DIR/data/anyscan-csv-sync.service" "$UNIT"
 systemctl --user daemon-reload
 if [ "${1:-}" != --no-service ]; then

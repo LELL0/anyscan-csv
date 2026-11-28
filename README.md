@@ -135,17 +135,52 @@ in `Download/AnyScan` on the phone.
 
 ## Command line
 
+Every command takes `--json` where it makes sense, so scripts and AI assistants can use it.
+
 ```
-anyscan-csv                     open the app
-anyscan-csv sync                copy new recordings now
-anyscan-csv sync --watch        keep copying (what the background service runs)
-anyscan-csv list                recordings in the library
-anyscan-csv export NAME... [-f clean|xlsx|original|summary|png|zip] [-o DIR]
-anyscan-csv phone               what adb sees
+anyscan-csv                               open the app
+anyscan-csv sync [--watch] [--json]       copy new recordings from the phone now (--watch: keep doing it)
+anyscan-csv list [--json] [--car TEXT]    recordings, newest first
+anyscan-csv show NAME [--json] [--from S] [--to S] [-i ITEM]...   details, per-item stats, hints
+anyscan-csv stats NAME [--from S] [--to S] [-i ITEM]... [--json]  per-item stats (e.g. one phase)
+anyscan-csv data NAME [-i ITEM]... [--from S] [--to S] [--every N] [--format table|csv|json]
+anyscan-csv compare A B [--json]          the same items in two recordings, and the change
+anyscan-csv chart NAME [-o FILE.png] [-i ITEM]... [--dark]
+anyscan-csv export NAME... [-f clean|xlsx|original|summary|png|zip] [-o DIR] [-i ITEM]...
+anyscan-csv set NAME [--car TEXT] [--notes TEXT]
+anyscan-csv import FILE... [--car TEXT]
+anyscan-csv phone [--json]                what adb sees on the phone
+anyscan-csv path                          the library folder
 anyscan-csv --version
 ```
 
-`NAME` can be a file name, part of one (`09-10`) or a path.
+- `NAME`: `latest`, `latest~1` (the one before), a file name, a unique part of one (`09-10`) or a
+  path.
+- `ITEM`: an index from `show`, an exact item name, or part of one (`rpm`, `short term`). Repeat
+  `-i` for several.
+- `S`: seconds from the first sample, as `data` prints them.
+
+Examples:
+
+```sh
+anyscan-csv show latest
+anyscan-csv stats latest --from 60 --to 120 -i rpm -i trim    # just the 2,500 rpm phase
+anyscan-csv compare latest~1 latest                            # before / after a repair
+anyscan-csv export latest -f xlsx -o ~/Downloads
+```
+
+## Use with Claude Code
+
+`install.sh` also installs a [Claude Code](https://claude.com/claude-code) skill
+(`claude/skills/anyscan-csv/SKILL.md`, copied to `~/.claude/skills/anyscan-csv`) when `~/.claude`
+exists. Then you can just ask Claude Code, for example:
+
+- "look at my last Anyscan recording, are the fuel trims OK?"
+- "compare today's idle recording with last week's"
+- "send the 23:11 recording as Excel to my Downloads"
+
+Claude Code runs the tool's JSON commands, charts the data and reads the chart. With the `.deb`,
+copy that file to `~/.claude/skills/anyscan-csv/SKILL.md` yourself.
 
 ## Where things are
 

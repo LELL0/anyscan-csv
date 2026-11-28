@@ -1,0 +1,78 @@
+---
+name: anyscan-csv
+description: "Read, analyse, chart, export and share XTOOL Anyscan+ live-data recordings (the CSV files the Anyscan app saves on an Android phone) with the anyscan-csv tool. Use when the user mentions Anyscan or OBD recordings, live-data CSVs, a recording they just saved, fuel trims / O2 / RPM over time, comparing two recordings, or sending a recording to someone."
+argument-hint: "[latest | recording name] [question]"
+allowed-tools:
+  - Bash(anyscan-csv *)
+---
+
+# AnyScan CSV recordings
+
+`anyscan-csv` keeps every Anyscan+ recording in one library (`anyscan-csv path`, by default
+`~/Documents/AnyScan Recordings`). When the phone is plugged in with USB debugging on, the
+background service copies new recordings by itself within about 10 s. `anyscan-csv sync` does
+it right away.
+
+## Start here
+
+```sh
+anyscan-csv sync --json          # copy anything new from the phone (needs the phone on USB)
+anyscan-csv list --json          # every recording, newest first: name, car, start, length_s, samples, rate_hz, items
+anyscan-csv show latest --json   # details + per-item stats + hints of the newest recording
+```
+
+`NAME` can be `latest`, `latest~1` (the one before it), a file name, a unique part of one
+(`09-10`, `23-11-23`) or a path. When a name matches several recordings, the error lists them.
+`ITEM` (`-i`, repeatable) is an index from `show`, an exact item name, or part of a name (`rpm`,
+`short term`, `fuel adaption`).
+
+## Asking questions of a recording
+
+| Need | Command |
+|---|---|
+| Overview, hints | `anyscan-csv show NAME --json` |
+| Stats for a phase (idle, 2,500 rpm, load) | `anyscan-csv stats NAME --from 30 --to 90 -i rpm -i trim --json` |
+| The samples | `anyscan-csv data NAME -i rpm -i o2 --from 0 --to 60 --format csv` (`--every N` thins, `--limit N` caps) |
+| Find phases | `anyscan-csv data NAME -i rpm --every 10` and read where RPM changes |
+| Two recordings (before/after, two cars) | `anyscan-csv compare A B --json` |
+| Look at it | `anyscan-csv chart NAME -i rpm -i trim -o /tmp/x.png`, then Read the PNG |
+| Label it | `anyscan-csv set NAME --car "Kia Picanto 2012" --notes "warm idle, AC off"` |
+
+`--from`/`--to` are seconds from the first sample, pauses included, the same `elapsed_s` that
+`data` prints. Text items (such as `Fuel system 1 status`: `CL` closed loop, `OL-Driver` open
+loop while driving) show their value counts in place of numbers.
+
+## Reading the numbers
+
+- The `hints` in `show` are simple rules: fuel trim ±5% good, 5–10% watch, beyond ±10% check.
+  The total trim is short + long per bank, given only when that pairing is unambiguous. Upstream
+  narrowband O2 should swing below 0.3 V and above 0.6 V. Charging is 13.2–14.8 V with the engine
+  running. Treat them as starting points, not a diagnosis, and say so when reporting.
+- At 1–2 samples/s, peaks of fast signals (narrowband O2) are often missed. Check `rate_hz`
+  before calling an O2 sensor lazy, and suggest recording fewer items to raise the rate.
+- An item that never changes (`constant: true`, e.g. 0.447 V downstream O2) is usually a sensor
+  that isn't fitted or a placeholder value, not a fault.
+- Generic OBD-II recordings are named `OBDII_...`. Make-specific ones are named `KIA_...` and
+  so on, and their item names differ (e.g. Kia "Fuel adaption (Idle)" is the long-term trim and
+  "Lambda sensor correction" the short-term trim).
+- Compare only recordings of the same car (`list --json` has `car`). If `car` is empty, ask the
+  user or `set` it.
+
+## Sharing and exporting
+
+```sh
+anyscan-csv export NAME -f xlsx -o ~/Downloads       # clean | xlsx | original | summary | png | zip
+anyscan-csv export NAME1 NAME2 -f zip -o ~/Downloads # several in one ZIP (original, readable CSV, xlsx, summary, chart)
+```
+
+The GUI (`anyscan-csv` with no arguments) has the phone share sheet, clipboard and email. Copies
+for the phone go to its `Download/AnyScan` folder.
+
+## Rules
+
+- On the phone, the tool only reads Anyscan's folder; it never deletes or changes anything there.
+  Don't use adb to delete or move recordings on the phone either.
+- Never edit files in the library by hand. Use `set` for car and notes. Removing is done from the
+  GUI, which keeps a copy in `.anyscan/removed`.
+- `phone --json` shows what adb sees. If no phone is listed, ask the user to plug it in and accept
+  the USB debugging prompt. Don't retry in a loop.
