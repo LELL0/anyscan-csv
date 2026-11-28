@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 - 2026-11-29
+
+- Security: the Claude Code skill now pre-approves only the read-only commands (`list`, `show`,
+  `stats`, `data`, `compare`, `phone`, `path`), and it treats text from recordings as data, not
+  instructions.
+- `chart` and `export` no longer replace an existing file unless `--force` is given, and `chart`
+  writes only `.png` files.
+
 ## 1.1.0 - 2026-11-29
 
 - Command line for scripts and AI assistants, with `--json` on every command:
