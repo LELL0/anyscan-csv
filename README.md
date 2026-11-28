@@ -18,6 +18,12 @@ text summary, picture or ZIP, and share it from the computer or straight from th
 
 > Not affiliated with XTOOL. "Anyscan" is XTOOL's product name; this app only reads the files it saves.
 
+**Android:** the same app for the phone, as an APK. See [Android app](#android-app).
+
+| List | Hints | Chart | Data |
+|---|---|---|---|
+| ![List](docs/screenshots/android-list.png) | ![Hints](docs/screenshots/android-hints.png) | ![Chart](docs/screenshots/android-chart.png) | ![Data](docs/screenshots/android-data.png) |
+
 ## Why
 
 Anyscan+ saves each recording (Live Data › Custom › Data recording › Save) to
@@ -112,7 +118,28 @@ bash install.sh               # launcher in ~/.local/bin, app-grid entry, icon, 
 
 `install.sh` links to the cloned folder, so a `git pull` updates the app.
 
-## Phone setup (once)
+## Android app
+
+Download `anyscan-csv-<version>.apk` from the [latest release](https://github.com/LELL0/anyscan-csv/releases/latest)
+and open it on the phone (allow "install unknown apps" for your browser or file manager when
+Android asks). Android 10 or newer.
+
+Android hides Anyscan's folder from other apps, so the app needs one of these to copy recordings
+by itself:
+
+- **Shizuku (recommended, no root).** Install [Shizuku](https://shizuku.rikka.app/) from the Play
+  Store or [GitHub](https://github.com/RikkaApps/Shizuku/releases). Open it and start it with
+  *Wireless debugging* (Shizuku walks you through it), or from a computer with adb. Then open
+  AnyScan CSV › Settings › Shizuku › **Allow in Shizuku**. Shizuku must be started again after
+  each reboot.
+- **Root** (Magisk etc.): Settings › Root › **Check root** and grant it.
+- **Neither:** import CSV files with **+**, or share them to *AnyScan CSV* from a file manager.
+
+Through either way in, the app only lists and reads `Android/data/com.xtooltech.*/files/Diagnosis/CSVRecords`.
+It checks every 15 s while open and about every 15 minutes in the background, notifies you of
+each new recording, and can put a copy in `Download/AnyScan`.
+
+## Phone setup for the desktop app (once)
 
 1. **Developer options**: Settings › About phone › Software information › tap **Build number**
    seven times. On Pixel and most other phones it's Settings › About phone › Build number.
@@ -218,7 +245,14 @@ happens when you pick the target yourself.
 python3 -m unittest discover -s tests -v    # offline tests with a fake adb (tests/fake_adb.py)
 python3 tests/make_fixtures.py              # regenerate the synthetic recordings in tests/fixtures
 bash scripts/build-release.sh               # dist/: .tar.gz, .deb, SHA256SUMS
+cd android && ./gradlew testDebugUnitTest assembleDebug   # Android app (Kotlin, Jetpack Compose)
+bash scripts/release-apk.sh                 # signed APK, attached to the release of the current version
 ```
+
+The Android app (`android/`) is a Kotlin port of the same parser, rules and exports. Its tests
+(`android/app/src/test`) read the same `tests/fixtures`. Shizuku access runs in
+`FileService` (an AIDL user service running as the shell user), and it refuses any path outside
+the XTOOL recording folders.
 
 | Module | What it does |
 |---|---|
@@ -233,9 +267,11 @@ bash scripts/build-release.sh               # dist/: .tar.gz, .deb, SHA256SUMS
 
 A release is built by pushing a tag `vX.Y.Z` that matches `__version__` in `anyscan_csv/__init__.py`.
 GitHub Actions then runs the tests, builds the `.deb` and `.tar.gz`, and publishes them with the
-`CHANGELOG.md` notes.
+`CHANGELOG.md` notes. `scripts/release-apk.sh` then adds the signed APK. The signing key stays on
+the maintainer's computer.
 
-Tested on Debian 13 (GNOME 48, libadwaita 1.7); phone side with Anyscan+ 2.4 on Android 14.
+Tested on Debian 13 (GNOME 48, libadwaita 1.7); phone side with Anyscan+ 2.4 on Android 14. The Android app was tested on an
+Android 15 emulator: import, hints, chart, data, exports and sharing. The Shizuku and root paths have not been tested on a device yet.
 
 ## License
 

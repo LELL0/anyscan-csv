@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 - 2026-11-29
+
+- **Android app (APK).** It lists, charts, exports and shares recordings on the phone itself:
+  - It copies new recordings from Anyscan's hidden folder by itself, through
+    [Shizuku](https://shizuku.rikka.app/) (no root) or root. It checks every 15 s while open and
+    about every 15 min in the background, and notifies you of each new one.
+  - It can also put a copy in `Download/AnyScan` (original CSV, readable CSV or Excel).
+  - Overview with hints, chart (touch to read every item), data table.
+  - Share as original CSV, readable CSV, Excel, summary, chart picture or ZIP. Pick several in the
+    list to share them as one ZIP.
+  - Import with the + button or by sharing CSV files to the app.
+  - Same parser, rules and export formats as the desktop app. Kotlin tests check both against the
+    same recordings.
+
 ## 1.1.1 - 2026-11-29
 
 - Security: the Claude Code skill now pre-approves only the read-only commands (`list`, `show`,
