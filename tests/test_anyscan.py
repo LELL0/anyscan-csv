@@ -115,6 +115,14 @@ class HintTests(unittest.TestCase):
             self.assertIn("engine off", hs["Battery voltage"].detail)
             self.assertNotIn("Idle speed", hs)
 
+    def test_coolant_units(self):
+        with tempfile.TemporaryDirectory() as td:
+            n = 30
+            for unit, hot, level in (("deg C", 116, "bad"), ("°C", 92, "good"), ("°F", 240, "bad"), ("C", 60, "info")):
+                r = self.rec(td, f",Engine speed--rpm,Engine Coolant Temperature--{unit}", [[800] * n, [hot] * n])
+                h = {x.title: x for x in hints.hints(r)}
+                self.assertEqual(h["Engine Coolant Temperature"].level, level, unit)
+
     def test_frozen(self):
         with tempfile.TemporaryDirectory() as td:
             n = 30

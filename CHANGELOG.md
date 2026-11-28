@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 - 2026-11-29
+
+- Coolant hint now reads units written as `deg C` / `deg F` (generic OBD-II recordings), not only `°C`.
+
 ## 1.0.0 - 2026-11-29
 
 First release.

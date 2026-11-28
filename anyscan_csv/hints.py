@@ -129,10 +129,11 @@ def hints(rec: Recording) -> list[Hint]:
 
     # Coolant.
     for it in rec.items:
-        if not COOLANT_RE.search(it.name) or not it.numbers or "°" not in it.unit and it.unit.upper() not in ("C", "DEGC", "F"):
+        unit = it.unit.upper().replace("°", "").replace("DEG", "").replace(" ", "")
+        if not COOLANT_RE.search(it.name) or not it.numbers or unit not in ("C", "F"):
             continue
         s = it.stats()
-        fahrenheit = "F" in it.unit.upper()
+        fahrenheit = unit == "F"
         hi = s["max"] if not fahrenheit else (s["max"] - 32) / 1.8
         if hi > 110:
             out.append(Hint(BAD, it.name, f"reached {fmt_num(s['max'], 0)} {it.unit}: running hot", (it.index,)))
