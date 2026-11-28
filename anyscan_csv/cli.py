@@ -173,6 +173,10 @@ def cmd_chart(lib: Library, a) -> int:
     rec = lib.recording(p)
     items = pick_items(rec, a.items)
     out = Path(a.out).expanduser() if a.out else Path.cwd() / f"{rec.name} chart.png"
+    if out.suffix.lower() != ".png":
+        raise QueryError(f"chart output must be a .png file, not {out.name!r}")
+    if out.exists() and not a.force:
+        raise QueryError(f"{out} exists (add --force to replace it)")
     car = lib.info(p.name).get("car", "")
     print(render_png(rec, out, items, title=(car + " · " if car else "") + rec.name, dark=a.dark))
     return 0
@@ -206,16 +210,22 @@ def cmd_export(lib: Library, a) -> int:
     out_dir = Path(a.out).expanduser() if a.out else Path.cwd()
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = [_find(lib, n) for n in a.names]
+    def target(name: str) -> Path:
+        t = out_dir / name
+        if t.exists() and not a.force:
+            raise QueryError(f"{t} exists (add --force to replace it)")
+        return t
     if a.format == "zip":
         recs = [(lib.recording(p), lib.info(p.name).get("car", ""), lib.info(p.name).get("notes", "")) for p in paths]
         name = paths[0].stem + ".zip" if len(paths) == 1 else f"AnyScan recordings {time.strftime('%Y-%m-%d %H-%M')}.zip"
-        print(write_zip(recs, out_dir / name))
+        print(write_zip(recs, target(name)))
         return 0
-    for p in paths:
-        rec = lib.recording(p)
+    jobs = [(p, lib.recording(p)) for p in paths]
+    outs = [target(default_name(rec, a.format)) for _, rec in jobs]  # check all before writing any
+    for (p, rec), out in zip(jobs, outs):
         info = lib.info(p.name)
         items = pick_items(rec, a.items) if a.items else None
-        print(export(rec, a.format, out_dir / default_name(rec, a.format), info.get("car", ""), info.get("notes", ""), chart_items=items))
+        print(export(rec, a.format, out, info.get("car", ""), info.get("notes", ""), chart_items=items))
     return 0
 
 
@@ -399,11 +409,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("name")
     s.add_argument("-o", "--out")
     s.add_argument("--dark", action="store_true")
+    s.add_argument("--force", action="store_true", help="replace an existing file")
     items(s)
     s = sub.add_parser("export", help="save as readable CSV, Excel, summary, PNG, original or ZIP")
     s.add_argument("names", nargs="+")
     s.add_argument("-f", "--format", default="clean", choices=list(FORMATS) + ["zip"])
-    s.add_argument("-o", "--out")
+    s.add_argument("-o", "--out", help="folder (default: current folder)")
+    s.add_argument("--force", action="store_true", help="replace existing files")
     items(s)
     s = sub.add_parser("set", help="set the car and/or notes of a recording")
     s.add_argument("name")

@@ -415,6 +415,14 @@ class QueryTests(FakePhone):
         png = Path(self.td.name) / "c.png"
         code, out = self.run_cli("chart", "latest", "-i", "rpm", "-o", str(png))
         self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+        code, out = self.run_cli("chart", "latest", "-o", str(png))
+        self.assertEqual(code, 2)  # exists: needs --force
+        code, out = self.run_cli("chart", "latest", "-o", str(Path(self.td.name) / "x.txt"))
+        self.assertEqual(code, 2)  # not a .png
+        outdir = Path(self.td.name) / "exp"
+        self.assertEqual(self.run_cli("export", "09-10", "-f", "summary", "-o", str(outdir))[0], 0)
+        self.assertEqual(self.run_cli("export", "09-10", "-f", "summary", "-o", str(outdir))[0], 2)
+        self.assertEqual(self.run_cli("export", "09-10", "-f", "summary", "-o", str(outdir), "--force")[0], 0)
         code, out = self.run_cli("phone", "--json")
         d = json.loads(out)
         self.assertEqual(d[0]["serial"], "FAKE1")
