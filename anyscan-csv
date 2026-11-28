@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# AnyScan CSV launcher: no arguments opens the app; see `anyscan-csv --help` for the commands.
+DIR=$(dirname "$(readlink -f "$0")")
+PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m anyscan_csv "$@"

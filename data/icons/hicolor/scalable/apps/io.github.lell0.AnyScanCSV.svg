@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6fd6"/>
+      <stop offset="1" stop-color="#1b4f9e"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="12" width="112" height="104" rx="20" fill="#163f7d"/>
+  <rect x="8" y="8" width="112" height="104" rx="20" fill="url(#bg)"/>
+  <g stroke="#ffffff" stroke-opacity="0.18" stroke-width="2">
+    <line x1="22" y1="36" x2="106" y2="36"/>
+    <line x1="22" y1="58" x2="106" y2="58"/>
+    <line x1="22" y1="80" x2="106" y2="80"/>
+  </g>
+  <polyline points="22,70 34,52 44,74 54,40 64,66 74,46 84,60 94,34 106,50" fill="none" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="62" y="84" width="48" height="22" rx="6" fill="#f2a600"/>
+  <text x="86" y="100.5" font-family="Cantarell, sans-serif" font-size="15" font-weight="800" fill="#1b2430" text-anchor="middle">CSV</text>
+</svg>

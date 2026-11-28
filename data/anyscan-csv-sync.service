@@ -1,0 +1,13 @@
+[Unit]
+Description=AnyScan CSV: copy new Anyscan recordings from the phone
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/anyscan-csv sync --watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

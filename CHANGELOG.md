@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.0.0 - 2026-11-29
+
+First release.
+
+- Copies new Anyscan+ live-data recordings from the phone over adb, on its own while a phone is plugged in. Every XTOOL app folder is read (`com.xtooltech.*`), and nothing on the phone is changed or deleted.
+- Optionally puts a copy (original CSV, readable CSV or Excel) in the phone's `Download/AnyScan` folder, so the phone's own apps can share it.
+- Lists recordings by day, with car, notes, search, and the source of each one.
+- Details for each recording: time, length with pauses, samples and rate, and min, average and max per item with a sparkline.
+- Hints: fuel trims (per item, plus the total per bank), upstream O2 switching, sensors that never change, charging voltage, idle steadiness, coolant and frozen data.
+- Chart: one lane per item, pauses cut out, a hover readout, and a choice of which items to show.
+- Data table.
+- Exports: readable CSV, Excel `.xlsx` (Data and Summary sheets), the original CSV, a summary `.txt`, a chart `.png`, or a ZIP of all of them, for one recording or several.
+- Sharing:
+  - copy the file to the clipboard;
+  - drag it out of the list;
+  - email it with the files attached;
+  - open it in a spreadsheet;
+  - show it in Files;
+  - copy a text summary;
+  - put it in the phone's Download folder;
+  - open the phone's share sheet.
+- Background service (`anyscan-csv-sync.service`) with desktop notifications.
+- CLI: `sync [--watch]`, `list`, `export`, `phone`, `import-carcheck`.

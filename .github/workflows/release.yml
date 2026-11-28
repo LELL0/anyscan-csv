@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi python3-gi-cairo python3-cairo \
+            gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-pango-1.0 fonts-cantarell
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Check the tag matches the version
+        run: |
+          V=$(python3 -c 'import anyscan_csv; print(anyscan_csv.__version__)')
+          test "v$V" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but version $V"; exit 1; }
+      - name: Build
+        run: bash scripts/build-release.sh
+      - name: Release notes from CHANGELOG.md
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          awk -v v="$V" '$0 ~ "^## "v" " {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          cat >> notes.md <<'MD'
+
+          ### Install
+          - Debian 13 / Ubuntu 24.04+ : download the `.deb` below, then `sudo apt install ./anyscan-csv_*_all.deb`
+          - Any distro: download the `.tar.gz`, unpack it, run `bash install.sh`
+
+          See the [README](https://github.com/LELL0/anyscan-csv#readme) for phone setup.
+          MD
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "AnyScan CSV ${GITHUB_REF_NAME}" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" dist/* --clobber

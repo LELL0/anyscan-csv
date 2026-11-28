@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi python3-gi-cairo python3-cairo \
+            gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-pango-1.0 fonts-cantarell
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
+      - name: App module imports
+        run: python3 -c "import anyscan_csv.gui, anyscan_csv.cli"
+      - name: Build release files
+        run: bash scripts/build-release.sh

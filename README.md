@@ -1,0 +1,207 @@
+# AnyScan CSV
+
+**Get the live-data recordings out of the XTOOL Anyscan+ app and do something with them.**
+
+AnyScan CSV is a GNOME desktop app (GTK 4 + libadwaita) for the CSV recordings the
+[XTOOL Anyscan+](https://www.xtooltech.com/) OBD app saves on an Android phone. You plug in the
+phone and every recording you saved is copied to your computer by itself. Then you can see
+the details and simple hints, chart it, read the raw data, export it as a readable CSV, Excel,
+text summary, picture or ZIP, and share it from the computer or straight from the phone.
+
+![Overview](docs/screenshots/overview.png)
+
+| Chart (hover to read every item) | Data |
+|---|---|
+| ![Chart](docs/screenshots/chart.png) | ![Data](docs/screenshots/data.png) |
+
+![Chart, dark mode, with a pause](docs/screenshots/chart-dark.png)
+
+> Not affiliated with XTOOL. "Anyscan" is XTOOL's product name; this app only reads the files it saves.
+
+## Why
+
+Anyscan+ saves each recording (Live Data › Custom › Data recording › Save) to
+`Android/data/com.xtooltech.ANYMOBIL/files/Diagnosis/CSVRecords/`. Since Android 11, other
+phone apps (file managers, WhatsApp, mail) are not allowed into `Android/data`, so on the phone
+the files are hard to find, share or open. Inside, the timestamps are epoch milliseconds and the
+headers look like `Item--unit`.
+
+USB debugging (adb) can still read that folder. AnyScan CSV uses it to copy the recordings, then
+makes them easy to read and send.
+
+## Features
+
+- **Automatic copy.** While a phone is plugged in, new recordings are copied to
+  `~/Documents/AnyScan Recordings` within seconds, and a notification says so. A small background
+  service can keep doing this when the app is closed. Every XTOOL app folder on the phone is
+  checked (`com.xtooltech.*`, so other Anyscan variants work too). **The phone's app folder is
+  only read: nothing there is changed or deleted.**
+- **A copy on the phone.** Each new recording can also be put in the phone's `Download/AnyScan`
+  folder (as the original CSV, a readable CSV or an Excel file), so the phone's own apps can open
+  and share it.
+- **All recordings in one list.** Grouped by day, showing car, time, length, number of items and
+  notes. Search covers names, cars, item names and notes.
+- **Details.** Start and end time, length (pauses shown apart), samples and samples per second,
+  file size and where the recording came from. You can add a car and notes. Every item shows its
+  min, average and max with a sparkline.
+- **Hints.** Simple rules of thumb (a reading aid, not a diagnosis):
+  - fuel trims per item, plus the total short + long trim per bank (±5% good, ±5–10% watch,
+    beyond ±10% check);
+  - upstream O2 switching (below 0.3 V and above 0.6 V);
+  - sensors that never change (not fitted or a placeholder);
+  - charging voltage (13.2–14.8 V with the engine running);
+  - idle steadiness;
+  - coolant warm-up;
+  - frozen live data.
+- **Chart.** One lane per item, each on its own scale, on a shared time axis with the pauses cut
+  out. Hovering reads every item at that moment, and you can pick the items to show.
+- **Data.** The full table with the time of each sample.
+- **Export** one recording or several (Ctrl/Shift + click):
+  - **Readable CSV**: real date and time, elapsed seconds, `Item (unit)` headers, UTF-8 that Excel
+    reads correctly;
+  - **Excel (.xlsx)**: a Data sheet with real timestamps, and a Summary sheet with min, average,
+    max and the hints;
+  - **Original CSV**: as the app saved it;
+  - **Summary (.txt)**: ready to paste into a chat;
+  - **Chart (.png)**: high resolution;
+  - **ZIP** with all of the above, one folder per recording.
+- **Share**:
+  - copy the file to the clipboard and paste it into Files, a chat or a mail;
+  - drag a recording from the list into any window;
+  - **Share from the phone…** puts the file on the phone and opens Android's share sheet there;
+    you pick the app on the phone;
+  - **Email…** opens a new mail with the CSV and Excel attached and the summary in the body;
+  - open in a spreadsheet, or show in Files;
+  - copy the summary as text.
+- **Import** CSV files by hand (drag them in, or Menu › Import).
+- **Remove** keeps a safety copy in `.anyscan/removed`, with Undo. A removed recording is never
+  copied from the phone again.
+- **CLI** for scripts: `sync`, `list`, `export`, `phone`.
+
+## Install
+
+### Debian 13, Ubuntu 24.04 or newer (.deb)
+
+Download `anyscan-csv_<version>_all.deb` from the [latest release](https://github.com/LELL0/anyscan-csv/releases/latest), then:
+
+```sh
+sudo apt install ./anyscan-csv_*_all.deb
+```
+
+Open **AnyScan CSV** from the app grid. To keep copying while the app is closed, turn on
+Preferences › *Keep copying in the background*.
+
+### Any distro (from source)
+
+Needs Python 3.10+, PyGObject with GTK 4 and libadwaita 1.5+, pycairo and adb:
+
+```sh
+# Debian/Ubuntu
+sudo apt install python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1 adb libnotify-bin
+# Fedora
+sudo dnf install python3-gobject python3-cairo gtk4 libadwaita android-tools libnotify
+# Arch
+sudo pacman -S python-gobject python-cairo gtk4 libadwaita android-tools libnotify
+
+git clone https://github.com/LELL0/anyscan-csv.git
+cd anyscan-csv
+bash install.sh               # launcher in ~/.local/bin, app-grid entry, icon, background service
+# bash install.sh --no-service   (without the background service)
+# bash install.sh --uninstall    (removes the app; your recordings stay)
+```
+
+`install.sh` links to the cloned folder, so a `git pull` updates the app.
+
+## Phone setup (once)
+
+1. **Developer options**: Settings › About phone › Software information › tap **Build number**
+   seven times. On Pixel and most other phones it's Settings › About phone › Build number.
+2. **USB debugging**: Settings › Developer options › turn on **USB debugging**.
+3. Plug the phone in with a **data** cable and accept **Allow USB debugging** (tick *Always allow
+   from this computer*).
+4. Check it: `anyscan-csv phone` lists the phone and its recordings.
+
+On Linux, adb usually needs no extra setup. If `adb devices` shows `no permissions`, install your
+distro's `android-sdk-platform-tools-common` (Debian/Ubuntu) or `android-udev-rules` package.
+
+## Recording in Anyscan+
+
+Live Data › tick the items › **Custom** › **Data recording** › … › **Save** › confirm the name with
+**OK**. The recording runs until that OK. Fewer items give more samples per second (with more
+than about six items the app drops below ~2 samples/s).
+
+Within a few seconds of the OK, the recording shows up in AnyScan CSV and, if that's turned on,
+in `Download/AnyScan` on the phone.
+
+## Command line
+
+```
+anyscan-csv                     open the app
+anyscan-csv sync                copy new recordings now
+anyscan-csv sync --watch        keep copying (what the background service runs)
+anyscan-csv list                recordings in the library
+anyscan-csv export NAME... [-f clean|xlsx|original|summary|png|zip] [-o DIR]
+anyscan-csv phone               what adb sees
+anyscan-csv --version
+```
+
+`NAME` can be a file name, part of one (`09-10`) or a path.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Recordings | `~/Documents/AnyScan Recordings/*.csv` (set `ANYSCAN_LIB` to use another folder) |
+| Car, notes, source of each file | `~/Documents/AnyScan Recordings/.anyscan/library.json` |
+| Removed recordings | `~/Documents/AnyScan Recordings/.anyscan/removed/` |
+| Settings | `~/.config/anyscan-csv/settings.json` |
+| Background service | `anyscan-csv-sync.service` (`systemctl --user status anyscan-csv-sync`, `journalctl --user -u anyscan-csv-sync`) |
+| Copies on the phone | `Download/AnyScan/` |
+
+## Privacy
+
+Everything stays on your computer and your phone. The app makes no network connections. It
+talks only to the phone, over adb. On the phone it reads the XTOOL app folders and writes only
+to `Download/AnyScan`, and only when you ask for it or turn on the automatic copy. A share only
+happens when you pick the target yourself.
+
+## Troubleshooting
+
+- **"No phone"**: check the cable is a data cable, USB debugging is on, and run `adb devices`.
+- **"unlock the phone and allow USB debugging"**: the phone shows a prompt; accept it.
+- **"Anyscan isn't installed on it"**: no `com.xtooltech.*` app folder was found on the phone.
+- **"no recordings saved in Anyscan yet"**: the app creates its `CSVRecords` folder with the first
+  saved recording.
+- **Share sheet shows "Just once / Always"**: pick **Just once**, otherwise Android will always
+  send CSV files to that app.
+- **A recording didn't come over**: it appears only after the OK in Anyscan's save dialog; the
+  file must be at least a few seconds old.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v    # offline tests with a fake adb (tests/fake_adb.py)
+python3 tests/make_fixtures.py              # regenerate the synthetic recordings in tests/fixtures
+bash scripts/build-release.sh               # dist/: .tar.gz, .deb, SHA256SUMS
+```
+
+| Module | What it does |
+|---|---|
+| `anyscan_csv/recording.py` | parser, timing, pauses, stats |
+| `anyscan_csv/hints.py` | rules |
+| `anyscan_csv/exports.py` | readable CSV, xlsx (written by hand, no extra packages), summary, ZIP |
+| `anyscan_csv/chart.py` | cairo chart used by the app and the PNG export |
+| `anyscan_csv/phone.py` | adb |
+| `anyscan_csv/library.py` | library and sync |
+| `anyscan_csv/gui.py` | the app |
+| `anyscan_csv/cli.py` | command line |
+
+A release is built by pushing a tag `vX.Y.Z` that matches `__version__` in `anyscan_csv/__init__.py`.
+GitHub Actions then runs the tests, builds the `.deb` and `.tar.gz`, and publishes them with the
+`CHANGELOG.md` notes.
+
+Tested on Debian 13 (GNOME 48, libadwaita 1.7); phone side with Anyscan+ 2.4 on Android 14.
+
+## License
+
+MIT

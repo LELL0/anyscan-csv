@@ -1,0 +1,150 @@
+"""Plain-rule hints on a recording. Same limits as the car-check skill's report guide.
+
+They are reading aids, not a diagnosis: names differ per make, and a recording only shows the
+conditions it was taken in (idle, warm-up, ...).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .recording import Item, Recording, fmt_num
+
+GOOD, WATCH, BAD, INFO = "good", "watch", "bad", "info"
+
+TRIM_RE = re.compile(r"fuel\s*trim|\bstft\b|\bltft\b|fuel\s*adapt|mixture\s*adapt|lambda\s*(sensor\s*)?correction|lambda\s*control", re.I)
+SHORT_RE = re.compile(r"short|\bstft\b|lambda\s*(sensor\s*)?correction|lambda\s*control", re.I)
+LONG_RE = re.compile(r"long|\bltft\b|adapt", re.I)
+BANK_RE = re.compile(r"bank\s*([12])|\bb([12])\b|\bb([12])s\d", re.I)
+O2_RE = re.compile(r"\bo2\b|oxygen|lambda\s*sensor|heated\s*sensor", re.I)
+UP_RE = re.compile(r"upstream|\bs1\b|b\ds1|sensor\s*1|front|pre[- ]?cat", re.I)
+DOWN_RE = re.compile(r"downstream|\bs2\b|b\ds2|sensor\s*2|rear|post[- ]?cat", re.I)
+VOLT_RE = re.compile(r"battery\s*voltage|control\s*module\s*voltage|system\s*voltage|ecu\s*voltage|supply\s*voltage|module\s*voltage", re.I)
+RPM_RE = re.compile(r"engine\s*speed|\brpm\b", re.I)
+COOLANT_RE = re.compile(r"coolant|engine\s*temp", re.I)
+
+
+@dataclass
+class Hint:
+    level: str
+    title: str
+    detail: str
+    items: tuple[int, ...] = ()
+
+
+def _bank(name: str) -> str:
+    m = BANK_RE.search(name)
+    if not m:
+        return "1"
+    return next(g for g in m.groups() if g)
+
+
+def _trim_level(v: float) -> str:
+    a = abs(v)
+    return GOOD if a <= 5 else WATCH if a <= 10 else BAD
+
+
+def _trim_words(v: float) -> str:
+    if abs(v) <= 5:
+        return "within ±5%: good"
+    side = "lean (ECU adding fuel)" if v > 0 else "rich (ECU taking fuel away)"
+    return f"{side}, {'worth watching (±5–10%)' if abs(v) <= 10 else 'beyond ±10%: worth investigating'}"
+
+
+def _rpm(rec: Recording) -> Item | None:
+    for it in rec.items:
+        if RPM_RE.search(it.name) and it.unit.lower() in ("rpm", "1/min", "r/min", ""):
+            if it.numbers:
+                return it
+    return None
+
+
+def hints(rec: Recording) -> list[Hint]:
+    out: list[Hint] = []
+    rpm = _rpm(rec)
+    running = None
+    if rpm:
+        s = rpm.stats()
+        running = s["avg"] > 400
+        if running and s["avg"] < 1100 and s["max"] < 1500 and s["n"] >= 10:
+            spread = s["max"] - s["min"]
+            lvl = GOOD if spread <= 100 else WATCH if spread <= 200 else BAD
+            out.append(Hint(lvl, "Idle speed", f"{fmt_num(s['avg'], 0)} rpm average, {fmt_num(s['min'], 0)}–{fmt_num(s['max'], 0)} rpm (spread {fmt_num(spread, 0)} rpm)", (rpm.index,)))
+
+    # Fuel trims, per item and (when it is unambiguous) total per bank.
+    banks: dict[str, dict[str, list[Item]]] = {}
+    for it in rec.items:
+        if it.unit != "%" or not TRIM_RE.search(it.name) or not it.numbers:
+            continue
+        s = it.stats()
+        out.append(Hint(_trim_level(s["avg"]), it.name, f"average {s['avg']:+.1f}% ({s['min']:+.1f} to {s['max']:+.1f}): {_trim_words(s['avg'])}", (it.index,)))
+        kind = "short" if SHORT_RE.search(it.name) else "long" if LONG_RE.search(it.name) else None
+        if kind:
+            banks.setdefault(_bank(it.name), {"short": [], "long": []})[kind].append(it)
+    for bank, kinds in sorted(banks.items()):
+        if len(kinds["short"]) == 1 and len(kinds["long"]) == 1:
+            st, lt = kinds["short"][0], kinds["long"][0]
+            total = st.stats()["avg"] + lt.stats()["avg"]
+            out.append(Hint(_trim_level(total), f"Total fuel trim bank {bank}", f"{total:+.1f}% (short {st.stats()['avg']:+.1f} + long {lt.stats()['avg']:+.1f}): {_trim_words(total)}", (st.index, lt.index)))
+
+    # Oxygen sensors (narrowband, volts).
+    for it in rec.items:
+        if it.unit.upper() != "V" or not O2_RE.search(it.name) or not it.numbers:
+            continue
+        s = it.stats()
+        if s["max"] > 1.3:
+            continue  # not a narrowband sensor voltage
+        if s["constant"]:
+            out.append(Hint(INFO, it.name, f"never changes ({fmt_num(s['min'], 3)} V): sensor not fitted, not active yet, or the ECU shows a placeholder", (it.index,)))
+            continue
+        if DOWN_RE.search(it.name) and not UP_RE.search(it.name):
+            continue
+        if s["min"] < 0.3 and s["max"] > 0.6:
+            out.append(Hint(GOOD, it.name, f"swings {fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)} V, both sides of 0.45 V: switching", (it.index,)))
+        elif s["min"] >= 0.6:
+            out.append(Hint(BAD if s["n"] >= 30 else WATCH, it.name, f"stays high ({fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)} V): rich or sensor stuck", (it.index,)))
+        elif s["max"] <= 0.3:
+            out.append(Hint(BAD if s["n"] >= 30 else WATCH, it.name, f"stays low ({fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)} V): lean, air leak or sensor stuck", (it.index,)))
+        else:
+            slow = f"; at {rec.rate_hz:.1f} samples/s the real peaks can be missed, so check again at a higher rate (fewer items)" if rec.rate_hz < 5 else ""
+            out.append(Hint(WATCH, it.name, f"stays mid-range ({fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)} V): lazy sensor, or not warm yet{slow}", (it.index,)))
+
+    # Supply voltage.
+    for it in rec.items:
+        if it.unit.upper() != "V" or not VOLT_RE.search(it.name) or not it.numbers:
+            continue
+        s = it.stats()
+        avg = s["avg"]
+        if running is False:
+            lvl = GOOD if avg >= 12.4 else WATCH if avg >= 12.0 else BAD
+            words = "engine off: " + ("battery charged" if lvl == GOOD else "battery low" if lvl == WATCH else "battery flat or failing")
+        else:
+            lvl = GOOD if 13.2 <= avg <= 14.8 else WATCH if 12.8 <= avg <= 15.0 else BAD
+            words = ("engine running: charging OK (13.2–14.8 V)" if lvl == GOOD else
+                     "engine running: charging low" if avg < 13.2 else "engine running: charging high")
+            if running is None:
+                words += " (no engine speed in this recording, assumed running)"
+        out.append(Hint(lvl, it.name, f"{fmt_num(avg, 2)} V average ({fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)}): {words}", (it.index,)))
+
+    # Coolant.
+    for it in rec.items:
+        if not COOLANT_RE.search(it.name) or not it.numbers or "°" not in it.unit and it.unit.upper() not in ("C", "DEGC", "F"):
+            continue
+        s = it.stats()
+        fahrenheit = "F" in it.unit.upper()
+        hi = s["max"] if not fahrenheit else (s["max"] - 32) / 1.8
+        if hi > 110:
+            out.append(Hint(BAD, it.name, f"reached {fmt_num(s['max'], 0)} {it.unit}: running hot", (it.index,)))
+        elif hi < 70 and rec.active_s > 600:
+            out.append(Hint(WATCH, it.name, f"stayed below {fmt_num(s['max'], 0)} {it.unit} for {int(rec.active_s // 60)} min: slow warm-up, thermostat?", (it.index,)))
+        elif hi < 70:
+            out.append(Hint(INFO, it.name, f"max {fmt_num(s['max'], 0)} {it.unit}: engine not warm yet; trims and O2 readings settle when warm", (it.index,)))
+        else:
+            out.append(Hint(GOOD, it.name, f"{fmt_num(s['min'], 0)}–{fmt_num(s['max'], 0)} {it.unit}", (it.index,)))
+
+    # Frozen data: several items that never change at all.
+    frozen = [it for it in rec.items if it.numbers and it.stats()["constant"]]
+    if rec.samples >= 20 and len(rec.items) >= 3 and len(frozen) == len(rec.items):
+        out.append(Hint(BAD, "Frozen data", "every item has the same value in every sample: the live data froze; leave Live Data and re-enter, or reconnect the dongle"))
+    return out
