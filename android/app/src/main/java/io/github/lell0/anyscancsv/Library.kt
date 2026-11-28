@@ -96,7 +96,7 @@ class Library(context: Context) {
                 return null to k
             }
         }
-        val safe = name.replace('/', '_').let { if (it.endsWith(".csv", true)) it else "$it.csv" }
+        val safe = Exports.safeName(name).let { if (it.endsWith(".csv", true)) it else "$it.csv" }
         var dest = File(root, safe)
         var n = 2
         while (dest.exists() || File(removedDir, dest.name).exists()) {

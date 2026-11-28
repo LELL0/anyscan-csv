@@ -28,7 +28,19 @@ object Exports {
         else -> ""
     } + f.ext
 
-    private fun csvCell(s: String) = if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+    /** A CSV cell that spreadsheets won't run as a formula: text starting with = + - @ tab or CR
+     *  gets a leading apostrophe (numbers such as -3.5 stay numbers). */
+    fun csvCell(raw: String): String {
+        var s = raw
+        if (s.isNotEmpty() && s[0] in "=+-@\t\r" && s.toDoubleOrNull() == null) s = "'$s"
+        return if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+    }
+
+    /** A folder/file name that is safe inside a ZIP and on any file system. */
+    fun safeName(name: String): String {
+        val s = name.map { if (it < ' ' || it in "\\/:*?\"<>|") '_' else it }.joinToString("").trimStart('.', ' ').trimEnd('.', ' ')
+        return s.ifEmpty { "recording" }
+    }
 
     fun cleanCsv(rec: Recording): String {
         val sb = StringBuilder()
@@ -214,7 +226,7 @@ object Exports {
             for ((rec, car, notes) in recs) {
                 for (f in listOf(Format.ORIGINAL, Format.CLEAN, Format.XLSX, Format.SUMMARY, Format.PNG)) {
                     val p = export(rec, f, File(tmp, defaultName(rec, f)), car, notes)
-                    z.putNextEntry(ZipEntry("${rec.name}/${p.name}"))
+                    z.putNextEntry(ZipEntry("${safeName(rec.name)}/${safeName(p.name)}"))
                     p.inputStream().use { it.copyTo(z) }
                     z.closeEntry()
                 }

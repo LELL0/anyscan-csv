@@ -22,6 +22,23 @@ FORMATS = {
 }
 
 
+def safe_cell(v: str) -> str:
+    """A CSV cell spreadsheets won't run as a formula: text starting with = + - @ tab or CR gets
+    a leading apostrophe. Numbers such as -3.5 stay numbers."""
+    if v and v[0] in "=+-@\t\r":
+        try:
+            float(v)
+        except ValueError:
+            return "'" + v
+    return v
+
+
+def safe_name(name: str) -> str:
+    """A folder/file name that is safe inside a ZIP and on any file system."""
+    s = "".join("_" if (c < " " or c in '\\/:*?"<>|') else c for c in name).strip(". ")
+    return s or "recording"
+
+
 def _time_str(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M:%S.") + f"{ms % 1000:03d}"
 
@@ -29,10 +46,10 @@ def _time_str(ms: int) -> str:
 def clean_csv_text(rec: Recording) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["Time", "Elapsed (s)"] + [it.label for it in rec.items])
+    w.writerow(["Time", "Elapsed (s)"] + [safe_cell(it.label) for it in rec.items])
     el = rec.elapsed
     for i, ms in enumerate(rec.times_ms):
-        w.writerow([_time_str(ms), f"{el[i]:.3f}"] + [it.raw[i] for it in rec.items])
+        w.writerow([_time_str(ms), f"{el[i]:.3f}"] + [safe_cell(it.raw[i]) for it in rec.items])
     return buf.getvalue()
 
 
@@ -247,13 +264,13 @@ def write_zip(recs: list[tuple[Recording, str, str]], out: Path, fmts=("original
     with tempfile.TemporaryDirectory() as td, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         lines = ["AnyScan recordings", ""]
         for rec, car, notes in recs:
-            folder = rec.name
+            folder = safe_name(rec.name)
             for f in fmts:
                 try:
                     p = export(rec, f, Path(td) / default_name(rec, f, car), car, notes)
                 except ImportError:
                     continue
-                z.write(p, f"{folder}/{p.name}")
+                z.write(p, f"{folder}/{safe_name(p.name)}")
             when = f"{rec.start:%Y-%m-%d %H:%M}" if rec.start else "?"
             lines.append(f"- {rec.name}{' (' + car + ')' if car else ''}: {when}, {fmt_duration(rec.active_s)}, {len(rec.items)} items, {rec.samples} samples, {fmt_size(rec.path.stat().st_size)}")
         z.writestr("README.txt", "\n".join(lines) + "\n")

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1 - 2026-11-29
+
+Security fixes, desktop and Android:
+- The Readable CSV export puts an apostrophe in front of any text cell that starts with `=`, `+`,
+  `-`, `@`, a tab or CR, so a crafted recording can't run a formula in a spreadsheet. Numbers
+  such as `-3.5` are unchanged.
+- ZIP folder names and imported file names are cleaned: no `..`, path separators or control
+  characters.
+- Android: the Shizuku reader checks the real path (symlinks resolved) before reading, and so
+  does the root reader. The phone listing skips symlinks.
+
 ## 1.2.0 - 2026-11-29
 
 - **Android app (APK).** It lists, charts, exports and shares recordings on the phone itself:

@@ -168,6 +168,19 @@ class ExportTests(unittest.TestCase):
         self.assertIn("Kia", s2)
         self.assertIn("Total fuel trim bank 1", s2)
 
+    def test_formula_injection_and_zip_names(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = write_csv(Path(td) / "...csv", ',=HYPERLINK("x")--,Trim--%', [f"{T0 + i * 500},@SUM(A1),-3.5" for i in range(3)])
+            rec = recording.parse(p)
+            text = exports.clean_csv_text(rec)
+            self.assertIn("'=HYPERLINK", text)
+            self.assertIn("'@SUM(A1)", text)
+            self.assertIn(",-3.5", text)  # numbers stay numbers
+            z = exports.write_zip([(rec, "", "")], Path(td) / "z.zip", fmts=("original", "clean"))
+            with zipfile.ZipFile(z) as zf:
+                self.assertTrue(all(not n.startswith(("..", "/")) for n in zf.namelist()), zf.namelist())
+        self.assertEqual(exports.safe_name("../a\\b"), "_a_b")
+
     def test_summary_png_zip(self):
         t = exports.summary_text(self.rec, "Demo Car")
         self.assertIn("Demo Car", t)

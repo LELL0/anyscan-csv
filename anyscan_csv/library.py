@@ -176,6 +176,7 @@ class Library:
     def _add(self, m: dict, src: Path, name: str, info: dict, move: bool = False) -> tuple[Path | None, str]:
         """Copy (or move) src into the library unless the same content is already there.
         Returns (new path or None, library name holding that content)."""
+        name = _safe_file_name(name)
         digest = sha256(src)
         shas = self._known_shas(m)
         if digest in shas:
@@ -339,6 +340,12 @@ class Library:
             out = Path(td) / default_name(rec, fmt)
             export(rec, fmt, out, e.get("car", ""), e.get("notes", ""))
             return ph.push_to_downloads(serial, str(out))
+
+
+def _safe_file_name(name: str) -> str:
+    from .exports import safe_name
+    n = safe_name(name)
+    return n if n.lower().endswith(".csv") else n + ".csv"
 
 
 def carcheck_cars(root: Path = CARCHECK_DIR) -> dict[str, str]:

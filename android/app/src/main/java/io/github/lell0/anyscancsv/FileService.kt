@@ -9,6 +9,9 @@ import kotlin.system.exitProcess
  *  read Android/data. Only lists and reads the XTOOL apps' recordings; never writes. */
 @Keep
 class FileService() : IFileService.Stub() {
+    companion object {
+        val ALLOWED = Regex("^/storage/emulated/0/Android/data/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$")
+    }
 
     override fun destroy() {
         exitProcess(0)
@@ -22,12 +25,10 @@ class FileService() : IFileService.Stub() {
     }
 
     override fun readChunk(path: String, offset: Long, len: Int): ByteArray {
-        val f = File(path)
-        // Only the XTOOL recording folders, nothing else on the phone.
-        val canon = f.canonicalPath
-        if (!Regex("^/(sdcard|storage/emulated/0)/Android/data/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$").matches(canon) &&
-            !Regex("^/(sdcard|storage/emulated/0)/Android/data/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$").matches(path)
-        ) throw SecurityException("not an Anyscan recording: $path")
+        // Only the XTOOL recording folders, nothing else on the phone. The canonical path resolves
+        // every symlink (and /sdcard itself), so a link inside the folder can't point elsewhere.
+        val f = File(File(path).canonicalPath)
+        if (!ALLOWED.matches(f.path)) throw SecurityException("not an Anyscan recording: $path")
         RandomAccessFile(f, "r").use { r ->
             if (offset >= r.length()) return ByteArray(0)
             r.seek(offset)

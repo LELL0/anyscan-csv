@@ -26,7 +26,7 @@ const val REC_SUBDIR = "files/Diagnosis/CSVRecords"
  *  NODIR when no XTOOL app is installed, END last. */
 fun listScript(dataDir: String) = "echo NOW \$(date +%s); found=0; " +
     "for a in $dataDir/com.xtooltech.*; do [ -d \"\$a\" ] || continue; found=1; d=\"\$a/$REC_SUBDIR\"; " +
-    "[ -d \"\$d\" ] || continue; for f in \"\$d\"/*.csv; do [ -f \"\$f\" ] && stat -c '%s %Y %n' \"\$f\"; done; done; " +
+    "[ -d \"\$d\" ] || continue; for f in \"\$d\"/*.csv; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] && stat -c '%s %Y %n' \"\$f\"; done; done; " +
     "[ \$found = 1 ] || echo NODIR; echo END"
 
 fun parseListing(out: String): Listing? {
@@ -141,10 +141,17 @@ object RootSource : Source {
         return parseListing(String(out))
     }
 
+    private val ALLOWED = Regex("^$DATA/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$")
+
+    private fun quote(p: String) = "'" + p.replace("'", "'\\''") + "'"
+
     override suspend fun read(path: String): ByteArray {
-        if (!Regex("^$DATA/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$").matches(path)) throw AccessError("not an Anyscan recording: $path")
-        val q = "'" + path.replace("'", "'\\''") + "'"
-        val (code, out) = su("cat $q", 60)
+        if (!ALLOWED.matches(path)) throw AccessError("not an Anyscan recording: $path")
+        // Resolve symlinks as root and check the real target too, then read only that.
+        val (rc, real) = su("readlink -f -- ${quote(path)}", 15)
+        val target = String(real).trim()
+        if (rc != 0 || !ALLOWED.matches(target)) throw AccessError("not an Anyscan recording: $path")
+        val (code, out) = su("cat -- ${quote(target)}", 60)
         if (code != 0) throw AccessError("couldn't read $path as root")
         return out
     }

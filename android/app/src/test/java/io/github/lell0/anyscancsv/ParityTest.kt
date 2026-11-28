@@ -76,6 +76,14 @@ class ParityTest {
         assertTrue("Hints (simple rules" in Exports.summary(r, "Demo"))
     }
 
+    @Test fun formulaSafeCellsAndNames() {
+        assertEquals("'=HYPERLINK(\"x\")".let { "\"" + it.replace("\"", "\"\"") + "\"" }, Exports.csvCell("=HYPERLINK(\"x\")"))
+        assertEquals("'@SUM(A1)", Exports.csvCell("@SUM(A1)"))
+        assertEquals("-3.5", Exports.csvCell("-3.5"))
+        assertEquals("_a_b", Exports.safeName("../a\\b"))
+        assertEquals("recording", Exports.safeName(".."))
+    }
+
     @Test fun listingParser() {
         val l = parseListing("NOW 100\n10 50 /sdcard/Android/data/com.xtooltech.ANYMOBIL/files/Diagnosis/CSVRecords/A B.csv\nEND\n")!!
         assertEquals(1, l.files.size)
