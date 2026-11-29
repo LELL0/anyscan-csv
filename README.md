@@ -50,6 +50,15 @@ makes them easy to read and send.
 - **Details.** Start and end time, length (pauses shown apart), samples and samples per second,
   file size and where the recording came from. You can add a car and notes. Every item shows its
   min, average and max with a sparkline.
+- **Engine phases.** Each recording is split into idle, above idle and engine off from RPM, and
+  every item is compared idle vs above idle. A faulty O2 sensor or fuel trim often only shows
+  at idle.
+- **Car names by themselves.** The VIN the Anyscan app read in the same session (its VIN scans
+  and saved reports) names the recording; this is checked against the make and never guessed
+  between two cars.
+- **Anyscan's own PDF reports** are copied with the recordings (Menu › Anyscan reports).
+- **PDF report** of any recording (hints, idle vs above-idle table, chart), ready to send to a
+  mechanic, plus a comparison with the previous recording of the same car.
 - **Hints.** Simple rules of thumb (a reading aid, not a diagnosis):
   - fuel trims per item, plus the total short + long trim per bank (±5% good, ±5–10% watch,
     beyond ±10% check);
@@ -58,7 +67,11 @@ makes them easy to read and send.
   - charging voltage (13.2–14.8 V with the engine running);
   - idle steadiness;
   - coolant warm-up;
-  - frozen live data.
+  - frozen live data;
+  - the ECU's own fuel-system status (`CL-Fault`: it has found an O2-feedback fault);
+  - a front O2 sensor dead at idle but switching above it (the P0134 pattern);
+  - short-term trim stuck at its limit;
+  - long-term trim reset to exactly 0.
 - **Chart.** One lane per item, each on its own scale, on a shared time axis with the pauses cut
   out. Hovering reads every item at that moment, and you can pick the items to show.
 - **Data.** The full table with the time of each sample.
@@ -168,12 +181,13 @@ Every command takes `--json` where it makes sense, so scripts and AI assistants 
 anyscan-csv                               open the app
 anyscan-csv sync [--watch] [--json]       copy new recordings from the phone now (--watch: keep doing it)
 anyscan-csv list [--json] [--car TEXT]    recordings, newest first
-anyscan-csv show NAME [--json] [--from S] [--to S] [-i ITEM]...   details, per-item stats, hints
-anyscan-csv stats NAME [--from S] [--to S] [-i ITEM]... [--json]  per-item stats (e.g. one phase)
-anyscan-csv data NAME [-i ITEM]... [--from S] [--to S] [--every N] [--format table|csv|json]
+anyscan-csv show NAME [--json] [--from S] [--to S] [--phase P] [-i ITEM]...   details, stats, phases, hints
+anyscan-csv stats NAME [--from S] [--to S] [--phase idle|raised|off] [-i ITEM]... [--json]
+anyscan-csv data NAME [-i ITEM]... [--from S] [--to S] [--phase P] [--every N] [--format table|csv|json]
 anyscan-csv compare A B [--json]          the same items in two recordings, and the change
 anyscan-csv chart NAME [-o FILE.png] [-i ITEM]... [--dark]
-anyscan-csv export NAME... [-f clean|xlsx|original|summary|png|zip] [-o DIR] [-i ITEM]...
+anyscan-csv export NAME... [-f pdf|clean|xlsx|original|summary|png|zip] [-o DIR] [-i ITEM]...
+anyscan-csv reports [--json]              the PDF reports the Anyscan app saved
 anyscan-csv set NAME [--car TEXT] [--notes TEXT]
 anyscan-csv import FILE... [--car TEXT]
 anyscan-csv phone [--json]                what adb sees on the phone
@@ -183,15 +197,17 @@ anyscan-csv --version
 
 - `NAME`: `latest`, `latest~1` (the one before), a file name, a unique part of one (`09-10`) or a
   path.
-- `ITEM`: an index from `show`, an exact item name, or part of one (`rpm`, `short term`). Repeat
-  `-i` for several.
+- `ITEM`: an index from `show`, an exact item name, part of one (`short term`), or a short name:
+  `o2`, `rpm`, `stft`, `ltft`, `trim`, `map`, `maf`, `coolant`, `iat`, `throttle`, `battery`,
+  `speed`, `load`, `status`. Repeat `-i` for several.
 - `S`: seconds from the first sample, as `data` prints them.
 
 Examples:
 
 ```sh
 anyscan-csv show latest
-anyscan-csv stats latest --from 60 --to 120 -i rpm -i trim    # just the 2,500 rpm phase
+anyscan-csv stats latest --phase idle -i o2 -i stft           # just while idling
+anyscan-csv export latest -f pdf -o ~/Downloads                # report for a mechanic
 anyscan-csv compare latest~1 latest                            # before / after a repair
 anyscan-csv export latest -f xlsx -o ~/Downloads
 ```

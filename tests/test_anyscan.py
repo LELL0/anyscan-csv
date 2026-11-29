@@ -140,6 +140,73 @@ class HintTests(unittest.TestCase):
         self.assertNotIn("Idle speed", [h.title for h in hints.hints(r)])
 
 
+class EngineTests(unittest.TestCase):
+    """Phases and the hints that use them, on made-up OBD-II style recordings."""
+
+    def make(self, td, rpm, o2=None, stft=None, ltft=None, status=None):
+        cols, header = [rpm], ",Engine RPM--Rpm"
+        if o2 is not None:
+            cols.append(o2); header += ",Oxygen Sensor Output Voltage B1S1--v"
+        if stft is not None:
+            cols.append(stft); header += ",Short Term Fuel Trim - Bank 1--%"
+        if ltft is not None:
+            cols.append(ltft); header += ",Long Term Fuel Trim - Bank 1--%"
+        if status is not None:
+            cols.append(status); header += ",Fuel system 1 status--"
+        rows = [f"{T0 + i * 500}," + ",".join(str(c[i]) for c in cols) for i in range(len(rpm))]
+        return recording.parse(write_csv(Path(td) / "OBDII_26-03-14 10-00-00.csv", header, rows))
+
+    def test_phases_and_o2_dead_at_idle(self):
+        from anyscan_csv import analysis
+        with tempfile.TemporaryDirectory() as td:
+            n = 40  # 20 s per block at 2 samples/s
+            rpm = [750] * n + [2500] * n + [760] * n
+            o2 = [0.45 + (0.01 if i % 2 else 0) for i in range(n)] + [0.1 if i % 2 else 0.8 for i in range(n)] + [0.44] * n
+            stft = [-24] * n + [1] * n + [-25] * n
+            r = self.make(td, rpm, o2, stft, [0.0] * (3 * n), ["CL-Fault"] * (3 * n))
+            kinds = [p.kind for p in analysis.phases(r)]
+            self.assertEqual(kinds, ["idle", "raised", "idle"])
+            hs = {h.title: h for h in hints.hints(r)}
+            self.assertEqual(hs["Oxygen Sensor Output Voltage B1S1"].level, "bad")
+            self.assertIn("P0134", hs["Oxygen Sensor Output Voltage B1S1"].detail)
+            self.assertEqual(hs["Fuel system 1 status"].level, "bad")
+            self.assertEqual(hs["Short Term Fuel Trim - Bank 1: at its limit"].level, "bad")
+            self.assertEqual(hs["Long Term Fuel Trim - Bank 1: exactly 0"].level, "info")
+            self.assertEqual(hs["Idle speed"].level, "good")
+
+    def test_healthy_status_and_no_false_o2_alarm(self):
+        with tempfile.TemporaryDirectory() as td:
+            n = 40
+            rpm = [750] * n + [2500] * n
+            o2 = [0.1 if i % 2 else 0.8 for i in range(2 * n)]
+            r = self.make(td, rpm, o2, [1] * (2 * n), [2] * (2 * n), ["CL"] * n + ["OL-Driver"] * n)
+            hs = {h.title: h for h in hints.hints(r)}
+            self.assertEqual(hs["Oxygen Sensor Output Voltage B1S1"].level, "good")
+            self.assertEqual(hs["Fuel system 1 status"].level, "good")
+            self.assertNotIn("Short Term Fuel Trim - Bank 1: at its limit", hs)
+
+    def test_synonyms(self):
+        from anyscan_csv import query
+        with tempfile.TemporaryDirectory() as td:
+            r = self.make(td, [750] * 5, [0.4] * 5, [1] * 5, [1] * 5)
+            self.assertEqual(query.pick_items(r, ["o2", "rpm", "stft", "ltft"]), [1, 0, 2, 3])
+
+    def test_vin_helpers(self):
+        from anyscan_csv import analysis
+        self.assertEqual(analysis.vin_make("KMHAA11AAEU000001"), "Hyundai")
+        self.assertEqual(analysis.vin_year("KMHAA11AAEU000001"), 2014)
+        self.assertEqual(analysis.vin_year("1J4AA11AA5C000003"), 2005)
+        self.assertTrue(analysis.make_matches("KIA", "KNAAA11AACT000002"))
+        self.assertFalse(analysis.make_matches("KIA", "KMHAA11AAEU000001"))
+        self.assertTrue(analysis.make_matches("OBDII", "KMHAA11AAEU000001"))
+        info = library.report_info("2012_KIA_Rio_WVWZZZ1KZ6W000001_Report_2026-08-21 121342.pdf")
+        self.assertEqual(info["car"], "Kia Rio 2012")
+        self.assertEqual(info["vin"], "WVWZZZ1KZ6W000001")
+        info = library.report_info("GrandVitaraJB416420424627632419D202604202307.pdf")
+        self.assertEqual(info["car"], "GrandVitaraJB416420424627632419D")
+        self.assertNotIn("vin", info)
+
+
 class ExportTests(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -181,6 +248,11 @@ class ExportTests(unittest.TestCase):
                 self.assertTrue(all(not n.startswith(("..", "/")) for n in zf.namelist()), zf.namelist())
         self.assertEqual(exports.safe_name("../a\\b"), "_a_b")
 
+    def test_pdf_report(self):
+        p = exports.export(self.rec, "pdf", self.out / "r.pdf", car="Demo")
+        self.assertTrue(p.read_bytes().startswith(b"%PDF"))
+        self.assertGreater(p.stat().st_size, 5000)
+
     def test_summary_png_zip(self):
         t = exports.summary_text(self.rec, "Demo Car")
         self.assertIn("Demo Car", t)
@@ -191,7 +263,7 @@ class ExportTests(unittest.TestCase):
         with zipfile.ZipFile(z) as zf:
             n = zf.namelist()
         self.assertIn("README.txt", n)
-        self.assertEqual(len([x for x in n if x.startswith(self.rec.name + "/")]), 5)
+        self.assertEqual(len([x for x in n if x.startswith(self.rec.name + "/")]), 6)
 
 
 class FakePhone(unittest.TestCase):
@@ -296,6 +368,36 @@ class SyncTests(FakePhone):
         self.assertEqual(len(res.new), 2)
         self.assertEqual(res.on_phone, {"FAKE1": 2})
         self.assertIn("XtoolAnyscan", self.lib.info("KIA_26-03-14 09-20-00.csv")["remote_path"])
+
+    def test_companion_app_means_no_second_copy(self):
+        (self.fake / "companion").write_text("1")
+        self.put("KIA_26-03-14 09-05-00.csv")
+        res = self.lib.sync(dict(library.DEFAULTS))
+        self.assertEqual(len(res.new), 1)
+        self.assertEqual(res.pushed, [])
+        self.assertFalse((self.fake / "sdcard/Download/AnyScan").exists())
+
+    def test_vin_scans_reports_and_auto_label(self):
+        base = self.fake / "sdcard/Android/data/com.xtooltech.ANYMOBIL/files/Diagnosis"
+        (base / "traces/LXH_VINSCAN-V1.09").mkdir(parents=True)
+        (base / "traces/LXH_VINSCAN-V1.09/260314090500.log").write_text("Req=...\nVIN=KMHAA11AAEU000001\t\n")
+        (base / "Reports").mkdir(parents=True)
+        (base / "Reports/2012_KIA_Rio_KNAAA11AACT000002_Report_2026-03-14 093000.pdf").write_bytes(b"%PDF-1.4 test")
+        self.put("OBDII_26-03-14 09-10-00.csv", FIX / "KIA_26-03-14 09-10-00.csv")   # 5 min after the VIN scan
+        self.put("KIA_26-03-14 09-20-00.csv", FIX / "KIA_26-03-14 09-20-00.csv")     # Kia software: Hyundai VIN contradicts it
+        res = self.lib.sync(dict(library.DEFAULTS, copy_to_phone=False))
+        self.assertEqual(len(res.new_reports), 1)
+        info = self.lib.info("OBDII_26-03-14 09-10-00.csv")
+        self.assertEqual(info.get("vin"), "KMHAA11AAEU000001")
+        self.assertEqual(info.get("car"), "Hyundai 2014 (VIN KMHAA11AAEU000001)")
+        # the Kia recording: the report (Kia VIN) is within the window and matches the make
+        kinfo = self.lib.info("KIA_26-03-14 09-20-00.csv")
+        self.assertEqual(kinfo.get("vin"), "KNAAA11AACT000002")
+        self.assertEqual(kinfo.get("car"), "Kia Rio 2012")
+        self.assertEqual(len(self.lib.reports()), 1)
+        # naming the car once names every recording with that VIN
+        self.lib.remember_car("OBDII_26-03-14 09-10-00.csv", "Hyundai Accent 2014")
+        self.assertEqual(self.lib.info("OBDII_26-03-14 09-10-00.csv")["car"], "Hyundai Accent 2014")
 
     def test_same_content_twice_and_removed_not_repulled(self):
         self.put("A_26-01-01 00-00-00.csv")

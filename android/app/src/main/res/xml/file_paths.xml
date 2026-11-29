@@ -3,4 +3,5 @@
     <cache-path name="share" path="share/" />
     <cache-path name="export" path="export/" />
     <files-path name="recordings" path="recordings/" />
+    <files-path name="reports" path="reports/" />
 </paths>

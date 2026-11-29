@@ -15,6 +15,7 @@ import java.time.Instant
 class Library(context: Context) {
     val root = File(context.filesDir, "recordings").apply { mkdirs() }
     val removedDir = File(root, ".removed").apply { mkdirs() }
+    val reportsDir = File(context.filesDir, "reports").apply { mkdirs() }
     private val metaFile = File(root, ".library.json")
     private val cache = HashMap<String, Pair<Pair<Long, Long>, Recording>>()
 
@@ -22,7 +23,7 @@ class Library(context: Context) {
     fun meta(): JSONObject {
         val m = runCatching { JSONObject(metaFile.readText()) }.getOrElse { JSONObject() }
         if (!m.has("files")) m.put("files", JSONObject())
-        if (!m.has("seen")) m.put("seen", JSONObject())
+        for (k in listOf("seen", "vin_scans", "reports", "vin_names")) if (!m.has(k)) m.put(k, JSONObject())
         return m
     }
 
@@ -150,6 +151,119 @@ class Library(context: Context) {
         return true
     }
 
+    // -- VIN scans, the app's PDF reports, and car names from them ------------------------------
+    @Synchronized
+    fun isVinScanSeen(key: String) = meta().getJSONObject("vin_scans").has(key)
+
+    @Synchronized
+    fun addVinScan(key: String, time: LocalDateTime?, vin: String?) {
+        val m = meta()
+        m.getJSONObject("vin_scans").put(key, JSONObject().apply { time?.let { put("time", it.toString()) }; vin?.let { put("vin", it) } })
+        save(m)
+    }
+
+    @Synchronized
+    fun hasReport(name: String, size: Long) = meta().getJSONObject("reports").optJSONObject(name)?.optLong("size") == size && File(reportsDir, name).exists()
+
+    @Synchronized
+    fun addReport(name: String, bytes: ByteArray, remote: String): File {
+        val safe = Exports.safeName(name).let { if (it.endsWith(".pdf", true)) it else "$it.pdf" }
+        val f = File(reportsDir, safe)
+        val tmp = File(reportsDir, ".$safe.part")
+        tmp.writeBytes(bytes)
+        tmp.renameTo(f)
+        val info = Analysis.reportInfo(safe)
+        val m = meta()
+        m.getJSONObject("reports").put(safe, JSONObject().apply {
+            put("size", bytes.size.toLong()); put("remote_path", remote)
+            info.car?.let { put("car", it) }; info.vin?.let { put("vin", it) }; info.time?.let { put("time", it.toString()) }
+        })
+        if (info.vin != null && info.car != null && !m.getJSONObject("vin_names").has(info.vin)) m.getJSONObject("vin_names").put(info.vin, info.car)
+        save(m)
+        return f
+    }
+
+    data class Report(val file: File, val car: String, val vin: String, val time: LocalDateTime?)
+
+    fun reports(): List<Report> {
+        val m = meta().getJSONObject("reports")
+        return (reportsDir.listFiles { f -> f.name.endsWith(".pdf", true) } ?: emptyArray()).map { f ->
+            val e = m.optJSONObject(f.name)
+            val info = Analysis.reportInfo(f.name)
+            Report(f, e?.optString("car")?.ifEmpty { null } ?: info.car ?: f.nameWithoutExtension, e?.optString("vin") ?: info.vin ?: "",
+                e?.optString("time")?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() } ?: info.time)
+        }.sortedByDescending { it.time }
+    }
+
+    private fun vinEvents(m: JSONObject): List<Pair<LocalDateTime, String>> {
+        val out = ArrayList<Pair<LocalDateTime, String>>()
+        for (key in listOf("vin_scans", "reports")) {
+            val o = m.getJSONObject(key)
+            for (k in o.keys()) {
+                val e = o.getJSONObject(k)
+                val vin = e.optString("vin")
+                val t = e.optString("time").takeIf { it.isNotEmpty() }?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
+                if (vin.isNotEmpty() && t != null) out += t to vin
+            }
+        }
+        return out
+    }
+
+    fun carName(vin: String): String = meta().getJSONObject("vin_names").optString(vin).ifEmpty { Analysis.vinLabel(vin) }
+
+    /** Same rules as the desktop app: the VIN the app read from 45 min before to 15 min after a
+     *  recording started (one car only, make-checked), else the car its session neighbours share. */
+    @Synchronized
+    fun autoLabel(): List<String> {
+        val done = ArrayList<String>()
+        val m = meta()
+        val files = m.getJSONObject("files")
+        val events = vinEvents(m)
+        val all = entries()
+        for (e in all) {
+            val start = e.rec.start ?: continue
+            if (e.car.isNotEmpty() || e.info.optString("vin").isNotEmpty()) continue
+            val vins = events.filter { (t, v) -> !t.isBefore(start.minusMinutes(45)) && !t.isAfter(start.plusMinutes(15)) && Analysis.makeMatches(e.rec.make, v) }
+                .map { it.second }.toSet()
+            if (vins.size != 1) continue
+            val vin = vins.first()
+            val info = files.optJSONObject(e.file.name) ?: JSONObject().also { files.put(e.file.name, it) }
+            info.put("vin", vin); info.put("car", carName(vin)); info.put("car_source", "vin-scan")
+            done += e.file.name
+        }
+        save(m)
+        val now = entries()
+        for (e in now) {
+            val start = e.rec.start ?: continue
+            if (e.car.isNotEmpty()) continue
+            val cars = now.filter { o -> o.file != e.file && o.car.isNotEmpty() && o.info.optString("car_source") != "same-session" && o.rec.make == e.rec.make &&
+                o.rec.start != null && kotlin.math.abs(java.time.Duration.between(o.rec.start, start).seconds) <= 30 * 60 }.map { it.car }.toSet()
+            if (cars.size == 1) { setInfo(e.file.name, "car" to cars.first(), "car_source" to "same-session"); done += e.file.name }
+        }
+        return done
+    }
+
+    @Synchronized
+    fun rememberCar(name: String, car: String) {
+        val m = meta()
+        val vin = m.getJSONObject("files").optJSONObject(name)?.optString("vin").orEmpty()
+        if (vin.isEmpty() || car.isEmpty()) return
+        m.getJSONObject("vin_names").put(vin, car)
+        val files = m.getJSONObject("files")
+        for (k in files.keys()) {
+            val e = files.getJSONObject(k)
+            if (e.optString("vin") == vin && e.optString("car_source") == "vin-scan") e.put("car", car)
+        }
+        save(m)
+    }
+
+    /** The latest earlier recording of the same car. */
+    fun previousOf(e: Entry): Entry? {
+        val start = e.rec.start ?: return null
+        if (e.car.isEmpty()) return null
+        return entries().filter { it.file != e.file && it.car == e.car && it.rec.start?.isBefore(start) == true }.maxByOrNull { it.rec.start!! }
+    }
+
     fun knownCars(defaultCar: String): List<String> {
         val files = meta().getJSONObject("files")
         val cars = files.keys().asSequence().mapNotNull { files.getJSONObject(it).optString("car").ifEmpty { null } }.toMutableSet()
@@ -184,4 +298,8 @@ class Settings(context: Context) {
     var defaultCar: String
         get() = p.getString("default_car", "")!!
         set(v) = p.edit().putString("default_car", v).apply()
+    /** Phone time of the first successful listing: older recordings aren't copied to Download. */
+    var firstSyncAt: Long
+        get() = p.getLong("first_sync_at", 0)
+        set(v) = p.edit().putLong("first_sync_at", v).apply()
 }

@@ -16,7 +16,11 @@ data class RemoteFile(val path: String, val size: Long, val mtime: Long) {
     val name get() = path.substringAfterLast('/')
 }
 
-data class Listing(val now: Long, val files: List<RemoteFile>)
+data class Listing(val now: Long, val files: List<RemoteFile>, val vinLogs: List<RemoteFile> = emptyList(), val reports: List<RemoteFile> = emptyList())
+
+/** Files the readers may open: recordings, the VIN scans' plain-text logs, and saved PDF reports. */
+fun allowedPath(dataDir: String) = Regex("^" + Regex.escape(dataDir) + "/com\\.xtooltech\\.[^/]+/files/Diagnosis/(" +
+    "CSVRecords/[^/]+\\.csv|traces/LXH_VINSCAN-[^/]+/[^/]+\\.log|Reports/[^/]+\\.pdf)$")
 
 class AccessError(msg: String) : Exception(msg)
 
@@ -26,6 +30,8 @@ const val REC_SUBDIR = "files/Diagnosis/CSVRecords"
  *  NODIR when no XTOOL app is installed, END last. */
 fun listScript(dataDir: String) = "echo NOW \$(date +%s); found=0; " +
     "for a in $dataDir/com.xtooltech.*; do [ -d \"\$a\" ] || continue; found=1; d=\"\$a/$REC_SUBDIR\"; " +
+    "for f in \"\$a\"/files/Diagnosis/traces/LXH_VINSCAN-*/*.log; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] && echo \"V \$(stat -c '%s %Y' \"\$f\") \$f\"; done; " +
+    "for f in \"\$a\"/files/Diagnosis/Reports/*.pdf; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] && echo \"R \$(stat -c '%s %Y' \"\$f\") \$f\"; done; " +
     "[ -d \"\$d\" ] || continue; for f in \"\$d\"/*.csv; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] && stat -c '%s %Y %n' \"\$f\"; done; done; " +
     "[ \$found = 1 ] || echo NODIR; echo END"
 
@@ -33,17 +39,23 @@ fun parseListing(out: String): Listing? {
     var now = 0L
     var ended = false
     val files = ArrayList<RemoteFile>()
+    val vins = ArrayList<RemoteFile>()
+    val reports = ArrayList<RemoteFile>()
     val re = Regex("^(\\d+) (\\d+) (/.+)$")
+    val ex = Regex("^([VR]) (\\d+) (\\d+) (/.+)$")
     for (line in out.lines()) {
         when {
             line.startsWith("NOW ") -> now = line.substringAfter(' ').trim().toLongOrNull() ?: 0
             line == "NODIR" -> return null
             line == "END" -> ended = true
+            ex.matches(line) -> ex.matchEntire(line)!!.groupValues.let { g ->
+                (if (g[1] == "V") vins else reports) += RemoteFile(g[4], g[2].toLong(), g[3].toLong())
+            }
             else -> re.matchEntire(line)?.let { files += RemoteFile(it.groupValues[3], it.groupValues[1].toLong(), it.groupValues[2].toLong()) }
         }
     }
     if (!ended) throw AccessError("listing was cut off")
-    return Listing(now, files)
+    return Listing(now, files, vins, reports)
 }
 
 interface Source {
@@ -141,16 +153,16 @@ object RootSource : Source {
         return parseListing(String(out))
     }
 
-    private val ALLOWED = Regex("^$DATA/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$")
+    private val ALLOWED = allowedPath(DATA)
 
     private fun quote(p: String) = "'" + p.replace("'", "'\\''") + "'"
 
     override suspend fun read(path: String): ByteArray {
-        if (!ALLOWED.matches(path)) throw AccessError("not an Anyscan recording: $path")
+        if (!ALLOWED.matches(path)) throw AccessError("not an Anyscan file: $path")
         // Resolve symlinks as root and check the real target too, then read only that.
         val (rc, real) = su("readlink -f -- ${quote(path)}", 15)
         val target = String(real).trim()
-        if (rc != 0 || !ALLOWED.matches(target)) throw AccessError("not an Anyscan recording: $path")
+        if (rc != 0 || !ALLOWED.matches(target)) throw AccessError("not an Anyscan file: $path")
         val (code, out) = su("cat -- ${quote(target)}", 60)
         if (code != 0) throw AccessError("couldn't read $path as root")
         return out

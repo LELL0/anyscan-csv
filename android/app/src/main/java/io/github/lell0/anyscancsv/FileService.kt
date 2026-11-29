@@ -10,7 +10,7 @@ import kotlin.system.exitProcess
 @Keep
 class FileService() : IFileService.Stub() {
     companion object {
-        val ALLOWED = Regex("^/storage/emulated/0/Android/data/com\\.xtooltech\\.[^/]+/files/Diagnosis/CSVRecords/[^/]+\\.csv$")
+        val ALLOWED = allowedPath("/storage/emulated/0/Android/data")
     }
 
     override fun destroy() {
@@ -25,10 +25,10 @@ class FileService() : IFileService.Stub() {
     }
 
     override fun readChunk(path: String, offset: Long, len: Int): ByteArray {
-        // Only the XTOOL recording folders, nothing else on the phone. The canonical path resolves
+        // Only the XTOOL apps' recordings, VIN-scan logs and saved reports, nothing else on the phone. The canonical path resolves
         // every symlink (and /sdcard itself), so a link inside the folder can't point elsewhere.
         val f = File(File(path).canonicalPath)
-        if (!ALLOWED.matches(f.path)) throw SecurityException("not an Anyscan recording: $path")
+        if (!ALLOWED.matches(f.path)) throw SecurityException("not an Anyscan file: $path")
         RandomAccessFile(f, "r").use { r ->
             if (offset >= r.length()) return ByteArray(0)
             r.seek(offset)

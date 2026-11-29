@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .analysis import phase_rows, phases, rpm_item, status_items
 from .recording import Item, Recording, fmt_num
 
 GOOD, WATCH, BAD, INFO = "good", "watch", "bad", "info"
@@ -62,15 +63,40 @@ def _rpm(rec: Recording) -> Item | None:
 
 def hints(rec: Recording) -> list[Hint]:
     out: list[Hint] = []
-    rpm = _rpm(rec)
+    rpm = rpm_item(rec)
     running = None
+    # steady idle: idle stretches of 8 s or more, without their first 4 s (the revs settling)
+    el0 = rec.elapsed
+    steady_idle = [i for p in phases(rec) if p.kind == "idle" and p.to_s - p.from_s >= 8
+                   for i in p.rows if el0[i] - p.from_s >= 4 or p.first == 0] if rpm else []
+    idle = phase_rows(rec, "idle") if rpm else []
+    raised = phase_rows(rec, "raised") if rpm else []
     if rpm:
         s = rpm.stats()
         running = s["avg"] > 400
-        if running and s["avg"] < 1100 and s["max"] < 1500 and s["n"] >= 10:
-            spread = s["max"] - s["min"]
+        if len(steady_idle) >= 10:
+            si = rpm.stats(steady_idle)
+            spread = si["max"] - si["min"]
             lvl = GOOD if spread <= 100 else WATCH if spread <= 200 else BAD
-            out.append(Hint(lvl, "Idle speed", f"{fmt_num(s['avg'], 0)} rpm average, {fmt_num(s['min'], 0)}–{fmt_num(s['max'], 0)} rpm (spread {fmt_num(spread, 0)} rpm)", (rpm.index,)))
+            where = "" if len(steady_idle) == rec.samples else f" over {len(steady_idle)} samples of steady idle"
+            out.append(Hint(lvl, "Idle speed", f"{fmt_num(si['avg'], 0)} rpm average, {fmt_num(si['min'], 0)}–{fmt_num(si['max'], 0)} rpm (spread {fmt_num(spread, 0)} rpm){where}", (rpm.index,)))
+
+    # Fuel system status (generic OBD-II): the ECU's own verdict on its mixture control.
+    for st in status_items(rec):
+        vals = [r.upper().replace(" ", "-") for r in st.raw if r]
+        n = len(vals)
+        if not n:
+            continue
+        cl_fault = sum(v.startswith("CL-FAULT") or v == "CL-F" for v in vals)
+        ol_fault = sum(v.startswith("OL-FAULT") for v in vals)
+        cl = sum(v == "CL" for v in vals)
+        pct = lambda k: f"{k * 100 // n}%"
+        if cl_fault / n >= 0.05:
+            out.append(Hint(BAD, st.name, f"closed loop with a fault in {pct(cl_fault)} of samples: the ECU has found a problem in its oxygen-sensor feedback; a stored or pending O2 code is likely, so read the codes", (st.index,)))
+        if ol_fault / n >= 0.05:
+            out.append(Hint(BAD, st.name, f"open loop because of a system fault in {pct(ol_fault)} of samples: read the codes", (st.index,)))
+        if cl_fault / n < 0.05 and ol_fault / n < 0.05 and cl:
+            out.append(Hint(GOOD, st.name, f"normal closed loop in {pct(cl)} of samples (open loop under load, deceleration or warm-up is normal)", (st.index,)))
 
     # Fuel trims, per item and (when it is unambiguous) total per bank.
     banks: dict[str, dict[str, list[Item]]] = {}
@@ -80,6 +106,15 @@ def hints(rec: Recording) -> list[Hint]:
         s = it.stats()
         out.append(Hint(_trim_level(s["avg"]), it.name, f"average {s['avg']:+.1f}% ({s['min']:+.1f} to {s['max']:+.1f}): {_trim_words(s['avg'])}", (it.index,)))
         kind = "short" if SHORT_RE.search(it.name) else "long" if LONG_RE.search(it.name) else None
+        nums = it.numbers
+        at_limit = [i for i, v in enumerate(it.values) if v is not None and abs(v) >= 20]
+        if kind == "short" and len(at_limit) / len(nums) >= 0.05:
+            at_idle = len(set(at_limit) & set(idle))
+            where = f", {at_idle * 100 // len(at_limit)}% of them at idle" if idle else ""
+            out.append(Hint(BAD if len(at_limit) / len(nums) >= 0.15 else WATCH, f"{it.name}: at its limit",
+                            f"beyond ±20% in {len(at_limit) * 100 // len(nums)}% of samples{where}: the ECU runs out of correction, so its feedback isn't working there (O2 sensor, or a real mixture fault)", (it.index,)))
+        if kind == "long" and s["constant"] and s["min"] == 0 and len(nums) >= 10:
+            out.append(Hint(INFO, f"{it.name}: exactly 0", "long-term trim is exactly 0: the learned values were reset not long ago (codes cleared, battery disconnected or ECU work), so trims aren't meaningful yet", (it.index,)))
         if kind:
             banks.setdefault(_bank(it.name), {"short": [], "long": []})[kind].append(it)
     for bank, kinds in sorted(banks.items()):
@@ -100,6 +135,21 @@ def hints(rec: Recording) -> list[Hint]:
             continue
         if DOWN_RE.search(it.name) and not UP_RE.search(it.name):
             continue
+        # Narrowband sensors rest near 0.45 V when they give no signal (cold, dead, or no
+        # exhaust heat at idle). Look at settled idle (4 s after the revs drop) vs above idle.
+        el = rec.elapsed
+        settled = [i for p in phases(rec) if p.kind == "idle" and p.to_s - p.from_s >= 8 for i in p.rows if el[i] - p.from_s >= 4]
+        in_band = lambda rows: sum(1 for i in rows if it.values[i] is not None and 0.38 <= it.values[i] <= 0.52) / max(1, len(rows))
+        if len(settled) >= 10:
+            bi = in_band(settled)
+            vr = sorted(v for v in (it.values[i] for i in raised) if v is not None)
+            q = lambda xs, f: xs[min(len(xs) - 1, int(f * len(xs)))]
+            if bi >= 0.6 and len(vr) >= 10 and q(vr, .1) < 0.3 and q(vr, .9) > 0.6 and in_band(raised) <= 0.5:
+                out.append(Hint(BAD, it.name, f"sits at its resting voltage (0.38–0.52 V, no signal) in {int(bi * 100)}% of settled idle, but switches {fmt_num(q(vr, .1), 2)}–{fmt_num(q(vr, .9), 2)} V above idle. The sensor stops working when the exhaust cools at idle: the P0134 'no activity' pattern. Check the sensor, its heater and wiring, and for an exhaust leak before it", (it.index,)))
+                continue
+            if bi >= 0.8 and not vr:
+                out.append(Hint(WATCH, it.name, f"sits at its resting voltage (0.38–0.52 V, no signal) in {int(bi * 100)}% of idle: not warm yet, or a sensor that stops working at idle (P0134 pattern). Record again warm, with a few revs to 2,500 rpm", (it.index,)))
+                continue
         if s["min"] < 0.3 and s["max"] > 0.6:
             out.append(Hint(GOOD, it.name, f"swings {fmt_num(s['min'], 2)}–{fmt_num(s['max'], 2)} V, both sides of 0.45 V: switching", (it.index,)))
         elif s["min"] >= 0.6:

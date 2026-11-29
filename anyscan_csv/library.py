@@ -71,6 +71,8 @@ class SyncResult:
     on_phone: dict[str, int] = field(default_factory=dict)   # serial -> recordings in the app folder (None = no app folder)
     pushed: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    new_reports: list[Path] = field(default_factory=list)
+    labelled: list[str] = field(default_factory=list)
 
 
 class Library:
@@ -79,6 +81,7 @@ class Library:
         self.meta_dir = self.root / ".anyscan"
         self.removed_dir = self.meta_dir / "removed"
         self.meta_path = self.meta_dir / "library.json"
+        self.reports_dir = self.root / "Anyscan reports"
         self._cache: dict[str, tuple[tuple[int, int], Recording]] = {}
         self.ensure()
 
@@ -104,6 +107,9 @@ class Library:
             m = {}
         m.setdefault("files", {})
         m.setdefault("seen", {})
+        m.setdefault("vin_scans", {})   # phone key -> {"time": iso, "vin": ...}
+        m.setdefault("reports", {})     # file name -> {"vin", "car", "time", "remote_path"}
+        m.setdefault("vin_names", {})   # VIN -> car name (from reports, Car-Check, or the user)
         return m
 
     def _save(self, m: dict) -> None:
@@ -295,6 +301,8 @@ class Library:
                 continue
             now, files = listed
             res.on_phone[d.serial] = len(files)
+            # The Android app makes its own Download/AnyScan copies; don't add a second set.
+            push_here = push and settings.get("copy_to_phone") and not ph.has_companion_app(d.serial)
             for rf in files:
                 key = f"{d.serial}|{rf.path}|{rf.size}"
                 if key in self.meta()["seen"]:
@@ -321,12 +329,127 @@ class Library:
                     self._save(m)
                 if dest:
                     res.new.append(dest)
-                    if push and settings.get("copy_to_phone"):
+                    if push_here:
                         try:
                             res.pushed.append(self.copy_to_phone(d.serial, dest, settings.get("phone_format", "original")))
                         except (ph.PhoneError, OSError) as e:
                             res.errors.append(f"copy to phone Download: {e}")
+            try:
+                self._sync_extras(d, res)
+            except (ph.PhoneError, OSError) as e:
+                res.errors.append(f"{d.label}: VIN scans/reports: {e}")
+        res.labelled = self.auto_label()
         return res
+
+    # -- VIN scans and the app's PDF reports ------------------------------------------------------
+    def _sync_extras(self, d, res: SyncResult) -> None:
+        ex = ph.list_extras(d.serial)
+        for rf in ex.vin_logs:
+            key = f"{d.serial}|{rf.path}|{rf.size}"
+            if key in self.meta()["vin_scans"]:
+                continue
+            part = self.meta_dir / "partial" / f"vin-{int(time.time() * 1000)}.log"
+            ph.pull(d.serial, rf.path, str(part))
+            text = part.read_text(encoding="latin-1", errors="replace")
+            part.unlink(missing_ok=True)
+            m = re.search(r"VIN=([A-HJ-NPR-Z0-9]{17})", text)
+            t = _name_time(rf.name)
+            with self.lock():
+                meta = self.meta()
+                meta["vin_scans"][key] = {"time": t.isoformat() if t else None, "vin": m[1] if m else None}
+                self._save(meta)
+        for rf in ex.reports:
+            name = _safe_report_name(rf.name)
+            with self.lock():
+                known = self.meta()["reports"].get(name)
+            if known and known.get("size") == rf.size:
+                continue
+            self.reports_dir.mkdir(exist_ok=True)
+            part = self.meta_dir / "partial" / f"report-{int(time.time() * 1000)}.pdf"
+            ph.pull(d.serial, rf.path, str(part))
+            dest = self.reports_dir / name
+            shutil.move(str(part), dest)
+            info = {"size": rf.size, "remote_path": rf.path, "pulled_at": datetime.now().isoformat(timespec="seconds")}
+            info.update(report_info(name))
+            with self.lock():
+                meta = self.meta()
+                meta["reports"][name] = info
+                if info.get("vin") and info.get("car"):
+                    meta["vin_names"].setdefault(info["vin"], info["car"])
+                self._save(meta)
+            res.new_reports.append(dest)
+
+    def reports(self) -> list[tuple[Path, dict]]:
+        m = self.meta()["reports"]
+        if not self.reports_dir.is_dir():
+            return []
+        rows = [(p, m.get(p.name, report_info(p.name))) for p in self.reports_dir.glob("*.pdf")]
+        return sorted(rows, key=lambda r: r[1].get("time") or "", reverse=True)
+
+    def vin_events(self) -> list[tuple[datetime, str]]:
+        """(time, VIN) of every VIN read seen: the app's VIN scans and its saved reports."""
+        m = self.meta()
+        ev = []
+        for e in m["vin_scans"].values():
+            if e.get("vin") and e.get("time"):
+                ev.append((datetime.fromisoformat(e["time"]), e["vin"]))
+        for e in m["reports"].values():
+            if e.get("vin") and e.get("time"):
+                ev.append((datetime.fromisoformat(e["time"]), e["vin"]))
+        return sorted(ev)
+
+    def car_name(self, vin: str) -> str:
+        from .analysis import vin_label
+        names = dict(carcheck_cars())
+        names.update(self.meta()["vin_names"])
+        return names.get(vin) or vin_label(vin)
+
+    def auto_label(self, before_min: float = 45, after_min: float = 15) -> list[str]:
+        """Give recordings without a car the VIN the app read in the same session: a VIN scan or
+        report from up to 45 min before to 15 min after the recording started, and only when the
+        recording's make (KIA_, TOYOTA_...) doesn't contradict the VIN."""
+        from datetime import timedelta
+        from .analysis import make_matches
+        events = self.vin_events()
+        if not events:
+            return []
+        done = []
+        for p, rec, info in self.recordings():
+            if info.get("car") or info.get("vin") or not rec.start:
+                continue
+            near = [(abs((t - rec.start).total_seconds()), v) for t, v in events
+                    if rec.start - timedelta(minutes=before_min) <= t <= rec.start + timedelta(minutes=after_min)]
+            vins = {v for _, v in near if make_matches(rec.make, v)}
+            if len(vins) != 1:
+                continue  # none, or two different cars in the window: don't guess
+            vin = vins.pop()
+            self.set_info(p.name, vin=vin, car=self.car_name(vin), car_source="vin-scan")
+            done.append(p.name)
+        # Recordings in the middle of a session whose other recordings all name the same car.
+        rows = self.recordings()
+        for p, rec, info in rows:
+            if info.get("car") or not rec.start:
+                continue
+            cars = {i2.get("car") for p2, r2, i2 in rows if p2 != p and i2.get("car") and i2.get("car_source") != "same-session"
+                    and r2.start and abs((r2.start - rec.start).total_seconds()) <= 30 * 60 and r2.make == rec.make}
+            if len(cars) == 1:
+                self.set_info(p.name, car=cars.pop(), car_source="same-session")
+                done.append(p.name)
+        return done
+
+    def remember_car(self, name: str, car: str | None) -> None:
+        """When the user names the car of a recording that has a VIN, use that name for the VIN."""
+        info = self.info(name)
+        vin = info.get("vin")
+        if not vin or not car:
+            return
+        with self.lock():
+            m = self.meta()
+            m["vin_names"][vin] = car
+            for k, e in m["files"].items():
+                if e.get("vin") == vin and e.get("car_source") == "vin-scan":
+                    e["car"] = car
+            self._save(m)
 
     def copy_to_phone(self, serial: str, path: Path, fmt: str = "original") -> str:
         """Put a recording (as-is, readable CSV or Excel) into the phone's Download/AnyScan folder."""
@@ -340,6 +463,46 @@ class Library:
             out = Path(td) / default_name(rec, fmt)
             export(rec, fmt, out, e.get("car", ""), e.get("notes", ""))
             return ph.push_to_downloads(serial, str(out))
+
+
+REPORT_RE = re.compile(r"^(?P<year>\d{4})_(?P<make>[^_]+)_(?P<model>.+)_(?P<vin>[A-HJ-NPR-Z0-9]{17})_Report_(?P<date>\d{4}-\d{2}-\d{2}) (?P<time>\d{6})\.pdf$")
+
+
+def report_info(name: str) -> dict:
+    """What an Anyscan report's file name says: '2014_KIA_Rio_<VIN>_Report_2026-08-21 121342.pdf'."""
+    m = REPORT_RE.match(name)
+    if not m:
+        # the other app's naming: "<label you typed><yyyymmddhhmm>.pdf"
+        m2 = re.match(r"^(?P<label>.+?)(?P<ts>20\d{10})\.pdf$", name)
+        if not m2:
+            return {}
+        try:
+            t = datetime.strptime(m2["ts"], "%Y%m%d%H%M")
+        except ValueError:
+            return {}
+        from .analysis import vin_make
+        v = re.search(r"[A-HJ-NPR-Z0-9]{17}", m2["label"])
+        vin = v[0] if v and vin_make(v[0]) else None  # only a VIN whose maker code we know, not a model code
+        return {"car": m2["label"], "time": t.isoformat(), **({"vin": vin} if vin else {})}
+    make = m["make"].title() if m["make"].isupper() else m["make"]
+    t = datetime.strptime(f"{m['date']} {m['time']}", "%Y-%m-%d %H%M%S")
+    return {"vin": m["vin"], "car": f"{make} {m['model']} {m['year']}".replace("  ", " "), "time": t.isoformat(), "year": int(m["year"])}
+
+
+def _name_time(name: str):
+    m = re.match(r"^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.log$", name)
+    if not m:
+        return None
+    try:
+        return datetime(2000 + int(m[1]), int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6]))
+    except ValueError:
+        return None
+
+
+def _safe_report_name(name: str) -> str:
+    from .exports import safe_name
+    n = safe_name(name)
+    return n if n.lower().endswith(".pdf") else n + ".pdf"
 
 
 def _safe_file_name(name: str) -> str:

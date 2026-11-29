@@ -14,6 +14,7 @@ from .hints import hints
 from .recording import Recording, fmt_duration, fmt_num, fmt_size
 
 FORMATS = {
+    "pdf": ("PDF report", ".pdf"),
     "clean": ("Readable CSV", ".csv"),
     "xlsx": ("Excel workbook", ".xlsx"),
     "original": ("Original CSV (as the app saved it)", ".csv"),
@@ -243,6 +244,9 @@ def export(rec: Recording, fmt: str, out: Path, car: str = "", notes: str = "", 
     if fmt == "png":
         from .chart import render_png  # needs cairo
         return render_png(rec, out, chart_items, title=(car + " · " if car else "") + rec.name)
+    if fmt == "pdf":
+        from .report import write_pdf  # needs cairo
+        return write_pdf(rec, out, car, notes, chart_items)
     raise ValueError(f"unknown format {fmt}")
 
 
@@ -254,10 +258,12 @@ def default_name(rec: Recording, fmt: str, car: str = "") -> str:
         base += " summary"
     elif fmt == "png":
         base += " chart"
+    elif fmt == "pdf":
+        base += " report"
     return base + FORMATS[fmt][1]
 
 
-def write_zip(recs: list[tuple[Recording, str, str]], out: Path, fmts=("original", "clean", "xlsx", "summary", "png")) -> Path:
+def write_zip(recs: list[tuple[Recording, str, str]], out: Path, fmts=("pdf", "original", "clean", "xlsx", "summary", "png")) -> Path:
     """recs: (recording, car, notes). One folder per recording inside the ZIP."""
     import tempfile
     tmp = out.with_name(out.name + ".part")

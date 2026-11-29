@@ -47,6 +47,9 @@ elif cmd == "shell":
         print("Broadcast completed: result=0")
     elif script.startswith("content query"):
         print("Row: 0 _id=4242")
+    elif script.startswith("pm path"):
+        if os.path.exists(os.path.join(D, "companion")):
+            print("package:/data/app/io.github.lell0.anyscancsv/base.apk")
     elif script.startswith("dumpsys power"):
         print("  mWakefulness=Awake")
     else:

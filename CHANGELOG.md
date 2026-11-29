@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.3.0 - 2026-11-29
+
+More useful readings, on the desktop and on Android:
+- **Engine phases**: each recording is split into idle, above idle and engine off (from RPM). The
+  overview, the `show` output and the PDF report compare idle with above idle per item
+  (`--phase idle|raised|off` for `stats` and `data`).
+- **New hints**:
+  - fuel-system status `CL-Fault` / `OL-Fault`: the ECU itself reports an O2-feedback fault;
+  - a front O2 sensor sitting at its resting voltage at idle while switching above idle (the
+    P0134 "no activity" pattern);
+  - short-term trim stuck at its ±20–25 % limit;
+  - long-term trim exactly 0 (the learned values were reset);
+  - idle speed judged on steady idle only.
+- **Car names by themselves**: the VIN the Anyscan app read in the same session (its VIN scans and
+  saved reports) names each recording. This is checked against the recording's make, and the
+  app never guesses between two cars. Recordings inside a session of a known car get its name,
+  and naming a car once names every recording with that VIN.
+- **Anyscan PDF reports** saved on the phone are copied too: Menu › Anyscan reports
+  (`anyscan-csv reports`; Reports screen on Android).
+- **PDF report export**: details, hints, an item table (with idle and above-idle averages) and the
+  chart, ready to send to a mechanic. Available in Save, Share, Email and ZIP.
+- **Comparison with the previous recording of the same car** in the overview.
+- `-i` understands short names: `o2`, `rpm`, `stft`, `ltft`, `trim`, `map`, `maf`, `coolant`,
+  `iat`, `throttle`, `battery`, `speed`, `load`, `status`.
+- No duplicate files in the phone's `Download/AnyScan`. The laptop leaves those copies to the
+  Android app when it is installed, and the Android app copies only recordings made after its
+  first sync.
+
 ## 1.2.1 - 2026-11-29
 
 Security fixes, desktop and Android:

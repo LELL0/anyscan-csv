@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
 
 data class SyncResult(
     val newFiles: List<File> = emptyList(),
+    val newReports: List<File> = emptyList(),
+    val labelled: List<String> = emptyList(),
     val onPhone: Int? = null,          // recordings in the XTOOL folders (null = no XTOOL app)
     val copied: List<String> = emptyList(),
     val error: String? = null,
@@ -51,6 +53,7 @@ object Sync {
         val news = ArrayList<File>()
         val copied = ArrayList<String>()
         var err: String? = null
+        if (settings.firstSyncAt == 0L && listing.now > 0) settings.firstSyncAt = listing.now
         for (rf in listing.files) {
             val key = "${src.label}|${rf.path}|${rf.size}"
             if (lib.isSeen(key)) continue
@@ -64,7 +67,8 @@ object Sync {
                 val (f, _) = synchronized(lock) { lib.add(bytes, rf.name, extra, key) }
                 if (f != null) {
                     news += f
-                    if (settings.copyToDownloads) {
+                    // Only recordings made after the app started copying; not the whole history at once.
+                    if (settings.copyToDownloads && rf.mtime >= settings.firstSyncAt - 60) {
                         runCatching { copied += copyToDownloads(ctx, f, Format.valueOf(settings.downloadsFormat)) }
                             .onFailure { err = "copy to Download: ${it.message}" }
                     }
@@ -73,7 +77,22 @@ object Sync {
                 err = e.message ?: e.toString()
             }
         }
-        return SyncResult(news, listing.files.size, copied, err, src.label)
+        // VIN scans (to name the car) and the app's saved PDF reports
+        val reports = ArrayList<File>()
+        for (rf in listing.vinLogs) {
+            val key = "${src.label}|${rf.path}|${rf.size}"
+            if (lib.isVinScanSeen(key)) continue
+            runCatching {
+                val text = String(src.read(rf.path), Charsets.ISO_8859_1)
+                lib.addVinScan(key, Analysis.logTime(rf.name), Regex("VIN=([A-HJ-NPR-Z0-9]{17})").find(text)?.groupValues?.get(1))
+            }.onFailure { err = "VIN scan: ${it.message}" }
+        }
+        for (rf in listing.reports) {
+            if (lib.hasReport(Exports.safeName(rf.name), rf.size)) continue
+            runCatching { reports += lib.addReport(rf.name, src.read(rf.path), rf.path) }.onFailure { err = "report: ${it.message}" }
+        }
+        val labelled = runCatching { lib.autoLabel() }.getOrDefault(emptyList())
+        return SyncResult(news, reports, labelled, listing.files.size, copied, err, src.label)
     }
 
     /** Puts a copy in Download/AnyScan, where file managers and other apps can see it. */

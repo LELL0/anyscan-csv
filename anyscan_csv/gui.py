@@ -25,6 +25,7 @@ from . import phone as ph  # noqa: E402
 from .exports import FORMATS, default_name, export, summary_text, write_zip  # noqa: E402
 from .hints import hints  # noqa: E402
 from .library import CARCHECK_DIR, Library, load_settings, save_settings  # noqa: E402
+from .query import by_phase, compare  # noqa: E402
 from .recording import Recording, fmt_duration, fmt_num, fmt_size  # noqa: E402
 
 APP_ID = "io.github.lell0.AnyScanCSV"
@@ -145,6 +146,7 @@ class Window(Adw.ApplicationWindow):
             s1.append("Import from Car-Check runs", "win.import-carcheck")
         menu.append_section(None, s1)
         s2 = Gio.Menu()
+        s2.append("Anyscan reports…", "win.reports")
         s2.append("Open library folder", "win.open-library")
         s2.append("Open removed recordings folder", "win.open-removed")
         menu.append_section(None, s2)
@@ -221,7 +223,7 @@ class Window(Adw.ApplicationWindow):
         p = Gio.Menu()
         to_phone = Gio.Menu()
         share_phone = Gio.Menu()
-        for fmt in ("original", "clean", "xlsx"):
+        for fmt in ("pdf", "original", "clean", "xlsx"):
             to_phone.append(FORMATS[fmt][0], f"win.to-phone::{fmt}")
             share_phone.append(FORMATS[fmt][0], f"win.share-phone::{fmt}")
         p.append_submenu("Share from the phone…", share_phone)
@@ -235,7 +237,7 @@ class Window(Adw.ApplicationWindow):
         self.share_btn = Gtk.MenuButton(icon_name="send-to-symbolic", menu_model=share, tooltip_text="Share")
         save = Gio.Menu()
         f = Gio.Menu()
-        for fmt in ("clean", "xlsx", "original", "summary", "png"):
+        for fmt in ("pdf", "clean", "xlsx", "original", "summary", "png"):
             f.append(FORMATS[fmt][0] + "…", f"win.save::{fmt}")
         f.append("ZIP with all of these…", "win.save::zip")
         save.append_section("Save as", f)
@@ -316,6 +318,7 @@ class Window(Adw.ApplicationWindow):
         add("import", self.on_import, accels=["<Ctrl>o"])
         add("import-carcheck", self.on_import_carcheck)
         add("open-library", lambda *_: self._launch(self.lib.root))
+        add("reports", self.on_reports)
         add("open-removed", lambda *_: self._launch(self.lib.removed_dir))
         add("prefs", self.on_prefs, accels=["<Ctrl>comma"])
         add("about", self.on_about)
@@ -483,6 +486,9 @@ class Window(Adw.ApplicationWindow):
             rows.append(("Came from", f"Car-Check run {info.get('carcheck_run', '')}" + (f" · VIN {info['vin']}" if info.get("vin") else "")))
         elif src:
             rows.append(("Came from", info.get("original_path", "imported")))
+        if info.get("vin"):
+            how = {"vin-scan": " (from the Anyscan VIN scan in the same session)", "same-session": ""}.get(info.get("car_source", ""), "")
+            rows.append(("VIN", info["vin"] + how))
         for k, v in rows:
             r = Adw.ActionRow(title=k, subtitle=GLib.markup_escape_text(v))
             r.add_css_class("property")
@@ -554,6 +560,47 @@ class Window(Adw.ApplicationWindow):
             g.add(r)
         box.append(g)
 
+        bp = by_phase(rec)
+        if bp:
+            kinds = [k for k in ("idle", "raised", "off") if k in bp]
+            names = {"idle": "idle", "raised": "above idle", "off": "engine off"}
+            g = Adw.PreferencesGroup(title="By engine phase",
+                                     description="Averages while idling vs above idle (phases found from RPM). Fuel trims and O2 sensors often behave differently at idle.")
+            for j, it in enumerate(rec.items):
+                parts = []
+                for k in kinds:
+                    x = bp[k]["items"][j]
+                    if x["n"]:
+                        parts.append(f"{names[k]} {fmt_num(x['avg'], 2)}")
+                    elif x.get("text_values"):
+                        parts.append(f"{names[k]}: " + ", ".join(f"{t} ×{c}" for t, c in x["text_values"].items()))
+                r = Adw.ActionRow(title=GLib.markup_escape_text(it.name), subtitle=GLib.markup_escape_text("   ·   ".join(parts) + (f"  ({it.unit})" if it.unit else "")))
+                r.set_subtitle_lines(0)
+                g.add(r)
+            box.append(g)
+
+        prev = self._previous_of(row)
+        if prev:
+            d = compare(self.lib, prev.path, row.path)
+            g = Adw.PreferencesGroup(title="Compared with the previous recording of this car",
+                                     description=f"{prev.rec.name}" + (f", {prev.rec.start:%d %b %Y %H:%M}" if prev.rec.start else "") + ": average then → now")
+            shown = 0
+            for r_ in d["items"]:
+                if "avg_change" not in r_:
+                    continue
+                unit = f" {r_['unit']}" if r_["unit"] else ""
+                pct = f" ({r_['avg_change_pct']:+.0f}%)" if "avg_change_pct" in r_ else ""
+                r = Adw.ActionRow(title=GLib.markup_escape_text(r_["name"]),
+                                  subtitle=GLib.markup_escape_text(f"{fmt_num(r_['a']['avg'], 2)} → {fmt_num(r_['b']['avg'], 2)}{unit}   change {r_['avg_change']:+.2f}{pct}"))
+                g.add(r)
+                shown += 1
+            b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+            b.add_css_class("flat")
+            b.connect("clicked", lambda *_: self.refresh(select=prev.path.name))
+            g.set_header_suffix(b)
+            if shown:
+                box.append(g)
+
         if rec.warnings:
             g = Adw.PreferencesGroup(title="About this file")
             for w in rec.warnings:
@@ -562,8 +609,27 @@ class Window(Adw.ApplicationWindow):
                 g.add(r)
             box.append(g)
 
+    def _previous_of(self, row: RecRow):
+        """The latest earlier recording of the same car (by car name), if any."""
+        car = row.info.get("car")
+        if not car or not row.rec.start:
+            return None
+        best = None
+        i = 0
+        while (r := self.listbox.get_row_at_index(i)) is not None:
+            i += 1
+            if r is row or r.info.get("car") != car or not r.rec.start or r.rec.start >= row.rec.start:
+                continue
+            if best is None or r.rec.start > best.rec.start:
+                best = r
+        return best
+
     def _set_info(self, row: RecRow, **fields):
+        if "car" in fields:
+            fields["car_source"] = "user" if fields["car"] else None
         self.lib.set_info(row.path.name, **fields)
+        if fields.get("car"):
+            self.lib.remember_car(row.path.name, fields["car"])
         self.refresh(select=row.path.name)
         self.toast("Saved")
 
@@ -703,6 +769,10 @@ class Window(Adw.ApplicationWindow):
                 t.set_button_label("Show")
                 t.connect("button-clicked", lambda *_: self.refresh(select=first.name))
             self.toasts.add_toast(t)
+        if res.new_reports:
+            self.toast(f"{len(res.new_reports)} Anyscan report(s) copied: Menu › Anyscan reports")
+        if res.labelled and not res.new:
+            self.refresh()
         for e in res.errors:
             self.toast(e)
         if manual and not res.new and not res.errors:
@@ -846,14 +916,14 @@ class Window(Adw.ApplicationWindow):
             self.toast("xdg-email not found")
             return
         files = [r.path for r in rows]
-        xl = self._export_tmp(rows, "xlsx")
+        xl = self._export_tmp(rows, "pdf") + self._export_tmp(rows, "xlsx")
         subject = "AnyScan recording" + ("s" if len(rows) > 1 else "") + ": " + ", ".join((r.info.get("car") or "") + " " + r.rec.name for r in rows).strip()
         body = "\n\n".join(summary_text(r.rec, r.info.get("car", ""), r.info.get("notes", "")) for r in rows)
         args = ["xdg-email", "--utf8", "--subject", subject[:180], "--body", body]
         for f in files + xl:
             args += ["--attach", str(f)]
         subprocess.Popen(args, start_new_session=True)
-        self.toast("Opening a new mail with the CSV and Excel files attached")
+        self.toast("Opening a new mail with the PDF report, CSV and Excel attached")
 
     def on_open_sheet(self, *_):
         rows = self.selected()
@@ -1039,6 +1109,35 @@ class Window(Adw.ApplicationWindow):
         r.add_suffix(b)
         g.add(r)
         page.add(g)
+        dlg.present(self)
+
+    def on_reports(self, *_):
+        rows = self.lib.reports()
+        dlg = Adw.Dialog(title="Anyscan reports", content_width=620, content_height=560)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        if not rows:
+            sp = Adw.StatusPage(icon_name="x-office-document-symbolic", title="No reports yet",
+                                description="Reports you save in Anyscan (as PDF) are copied here with the recordings.")
+            tv.set_content(sp)
+        else:
+            g = Adw.PreferencesGroup(margin_top=12, margin_bottom=18, margin_start=18, margin_end=18,
+                                     description="PDF reports the Anyscan app saved, copied from the phone.")
+            for p, info in rows:
+                when = (info.get("time") or "")[:16].replace("T", " ")
+                r = Adw.ActionRow(title=GLib.markup_escape_text(info.get("car") or p.stem),
+                                  subtitle=GLib.markup_escape_text(" · ".join(x for x in (when, info.get("vin", ""), fmt_size(p.stat().st_size)) if x)))
+                for icon, tip, cb in (("document-open-symbolic", "Open", lambda _b, p=p: self._launch(p)),
+                                      ("edit-copy-symbolic", "Copy file", lambda _b, p=p: (self.get_clipboard().set_content(self._files_provider([p])), self.toast("Report copied: paste it anywhere"))),
+                                      ("folder-open-symbolic", "Show in Files", lambda _b, p=p: Gtk.FileLauncher.new(Gio.File.new_for_path(str(p))).open_containing_folder(self, None, None))):
+                    b = Gtk.Button(icon_name=icon, valign=Gtk.Align.CENTER, tooltip_text=tip)
+                    b.add_css_class("flat")
+                    b.connect("clicked", cb)
+                    r.add_suffix(b)
+                g.add(r)
+            sw = Gtk.ScrolledWindow(vexpand=True, child=g)
+            tv.set_content(sw)
+        dlg.set_child(tv)
         dlg.present(self)
 
     def on_about(self, *_):

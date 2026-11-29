@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -104,6 +105,7 @@ sealed class Screen {
     data object Home : Screen()
     data class Detail(val name: String) : Screen()
     data object Settings : Screen()
+    data object Reports : Screen()
 }
 
 class UiState(val ctx: Context) {
@@ -141,6 +143,8 @@ fun App(openName: MutableState<String?>, incoming: MutableState<List<Uri>>) {
             st.syncing = false
             st.lastResult = res
             st.status = statusText(ctx, res)
+            if (res.newReports.isNotEmpty()) toast("${res.newReports.size} Anyscan report(s) copied: see Reports")
+            if (res.labelled.isNotEmpty() && res.newFiles.isEmpty()) st.reload()
             if (res.newFiles.isNotEmpty()) {
                 st.reload()
                 toast(if (res.newFiles.size == 1) "New recording: ${res.newFiles[0].nameWithoutExtension}" else "${res.newFiles.size} new recordings")
@@ -175,7 +179,11 @@ fun App(openName: MutableState<String?>, incoming: MutableState<List<Uri>>) {
     Box(Modifier.fillMaxSize()) {
         when (val s = screen) {
             is Screen.Home -> HomeScreen(st, onOpen = { screen = Screen.Detail(it) }, onSettings = { screen = Screen.Settings },
-                onSync = { sync(true) }, toast = { toast(it) })
+                onSync = { sync(true) }, onReports = { screen = Screen.Reports }, toast = { toast(it) })
+            is Screen.Reports -> {
+                BackHandler { screen = Screen.Home }
+                ReportsScreen(st, onBack = { screen = Screen.Home })
+            }
             is Screen.Detail -> {
                 BackHandler { screen = Screen.Home }
                 val e = st.entry(s.name)
@@ -231,7 +239,7 @@ fun exportFor(ctx: Context, e: Library.Entry, f: Format, chartItems: List<Int>? 
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(st: UiState, onOpen: (String) -> Unit, onSettings: () -> Unit, onSync: () -> Unit, toast: (String) -> Unit) {
+fun HomeScreen(st: UiState, onOpen: (String) -> Unit, onSettings: () -> Unit, onSync: () -> Unit, onReports: () -> Unit, toast: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -253,6 +261,7 @@ fun HomeScreen(st: UiState, onOpen: (String) -> Unit, onSettings: () -> Unit, on
             if (st.syncing) CircularProgressIndicator(Modifier.size(22.dp).padding(2.dp), strokeWidth = 2.dp)
             else IconButton(onClick = onSync) { Icon(Icons.Default.Refresh, "Copy new recordings now") }
             IconButton(onClick = { picker.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) { Icon(Icons.Default.Add, "Import CSV files") }
+            IconButton(onClick = onReports) { Icon(Icons.AutoMirrored.Filled.List, "Anyscan reports") }
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
         })
         else TopAppBar(title = { Text("${selected.size} picked") }, navigationIcon = {
@@ -396,7 +405,7 @@ fun DetailScreen(st: UiState, e: Library.Entry, onBack: () -> Unit, toast: (Stri
                     IconButton(onClick = { saveMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
                     DropdownMenu(saveMenu, { saveMenu = false }) {
                         Text("Save to Download/AnyScan", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.labelLarge)
-                        for (f in listOf(Format.ORIGINAL, Format.CLEAN, Format.XLSX, Format.SUMMARY, Format.PNG)) DropdownMenuItem(text = { Text(f.label) }, onClick = {
+                        for (f in listOf(Format.PDF, Format.ORIGINAL, Format.CLEAN, Format.XLSX, Format.SUMMARY, Format.PNG)) DropdownMenuItem(text = { Text(f.label) }, onClick = {
                             saveMenu = false
                             scope.launch {
                                 val r = withContext(Dispatchers.IO) {
@@ -464,6 +473,8 @@ fun Overview(st: UiState, e: Library.Entry, toast: (String) -> Unit, showOnChart
                 Prop("Samples", "${rec.samples} · ${"%.1f".format(rec.rateHz)} per second")
                 Prop("Items", rec.items.size.toString())
                 Prop("File", "${e.file.name} · ${fmtSize(e.file.length())}")
+                if (e.info.optString("vin").isNotEmpty()) Prop("VIN", e.info.optString("vin") +
+                    if (e.info.optString("car_source") == "vin-scan") " (from the Anyscan VIN scan in the same session)" else "")
                 val src = e.info.optString("source")
                 if (src.isNotEmpty()) Prop("Came from", when (src) {
                     "phone" -> "Anyscan's folder via ${e.info.optString("via")} · ${e.info.optString("pulled_at").replace('T', ' ')}"
@@ -484,7 +495,8 @@ fun Overview(st: UiState, e: Library.Entry, toast: (String) -> Unit, showOnChart
                 OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(enabled = car != e.car || notes != e.notes, onClick = {
-                        st.lib.setInfo(e.file.name, "car" to car.trim(), "notes" to notes.trim())
+                        st.lib.setInfo(e.file.name, "car" to car.trim(), "notes" to notes.trim(), "car_source" to if (car.isNotBlank()) "user" else null)
+                        if (car.isNotBlank()) st.lib.rememberCar(e.file.name, car.trim())
                         st.reload()
                         toast("Saved")
                     }) { Text("Save") }
@@ -539,6 +551,39 @@ fun Overview(st: UiState, e: Library.Entry, toast: (String) -> Unit, showOnChart
                             }
                         }
                     }
+                }
+            }
+        }
+        val idleRows = Analysis.phaseRows(rec, "idle")
+        val raisedRows = Analysis.phaseRows(rec, "raised")
+        if (idleRows.size >= 3 && raisedRows.size >= 3) item {
+            Section("By engine phase", "Averages while idling vs above idle (found from RPM). Trims and O2 sensors often differ at idle.") {
+                for (it in rec.items) {
+                    val si = it.stats(idleRows); val sr = it.stats(raisedRows)
+                    val unit = if (it.unit.isNotEmpty()) " ${it.unit}" else ""
+                    val line = if (si.n > 0 || sr.n > 0) "idle ${if (si.n > 0) fmtNum(si.avg, 2) else "-"}   ·   above idle ${if (sr.n > 0) fmtNum(sr.avg, 2) else "-"}$unit"
+                    else "idle: " + si.texts.joinToString(", ") { t -> "${t.first} ×${t.second}" } + "   ·   above: " + sr.texts.joinToString(", ") { t -> "${t.first} ×${t.second}" }
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text(it.name, fontWeight = FontWeight.Medium)
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        val prev = st.lib.previousOf(e)
+        if (prev != null) item {
+            val byName = prev.rec.items.associateBy { it.name.lowercase() }
+            val rows = rec.items.mapNotNull { it2 ->
+                val o = byName[it2.name.lowercase()] ?: return@mapNotNull null
+                val a = o.stats(); val b = it2.stats()
+                if (a.n == 0 || b.n == 0) null else Triple(it2, a.avg, b.avg)
+            }
+            if (rows.isNotEmpty()) Section("Compared with the previous recording of this car",
+                "${prev.rec.name}" + (prev.rec.start?.let { ", " + it.format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm")) } ?: "") + ": average then → now") {
+                for ((it2, a, b) in rows) Column(Modifier.padding(vertical = 4.dp)) {
+                    Text(it2.name, fontWeight = FontWeight.Medium)
+                    Text("${fmtNum(a, 2)} → ${fmtNum(b, 2)}${if (it2.unit.isNotEmpty()) " ${it2.unit}" else ""}   change ${String.format(java.util.Locale.US, "%+.2f", b - a)}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -752,4 +797,37 @@ fun SwitchRow(title: String, sub: String?, value: Boolean, onChange: (Boolean) -
 
 fun openUrl(ctx: Context, url: String) {
     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReportsScreen(st: UiState, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val reports = remember(st.version) { st.lib.reports() }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Anyscan reports") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
+    }) { pad ->
+        if (reports.isEmpty()) {
+            Column(Modifier.padding(pad).fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No reports yet", style = MaterialTheme.typography.titleLarge)
+                Text("PDF reports you save in Anyscan are copied here with the recordings (Shizuku or root needed).",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+            items(reports) { r ->
+                ListItem(
+                    headlineContent = { Text(r.car, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(listOfNotNull(r.time?.format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm")), r.vin.ifEmpty { null }, fmtSize(r.file.length())).joinToString(" · ")) },
+                    trailingContent = {
+                        IconButton(onClick = { shareFiles(ctx, listOf(r.file), "application/pdf", r.car) }) { Icon(Icons.Default.Share, "Share") }
+                    },
+                    modifier = Modifier.combinedClickableSafe(true) {
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", r.file)
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                    },
+                )
+            }
+        }
+    }
 }

@@ -15,10 +15,13 @@
   anyscan-csv set NAME [--car TEXT] [--notes TEXT]
   anyscan-csv import FILE... [--car TEXT]
   anyscan-csv phone [--json]                what adb sees on the phone
+  anyscan-csv reports [--json]              the PDF reports the Anyscan app saved (copied from the phone)
   anyscan-csv path                          the library folder
 
 NAME: 'latest', 'latest~1' (the one before), a file name, a unique part of one ('09-10'), or a path.
-ITEM: an index from `show`, an exact item name, or part of one ('rpm', 'fuel adaption'); repeat -i.
+ITEM: an index from `show`, an exact item name, part of one ('fuel adaption'), or a short name:
+      o2, rpm, stft, ltft, trim, map, maf, coolant, iat, throttle, battery, speed, load, status.
+--phase idle|raised|off: only samples in that engine phase (found from RPM).
 S: seconds from the first sample (pauses included), as `show` and `data` print them.
 """
 
@@ -88,7 +91,7 @@ def _print_items(items: list[dict]) -> None:
 
 def cmd_show(lib: Library, a) -> int:
     p = _find(lib, a.name)
-    d = describe(lib, p, a.from_s, a.to_s, a.items)
+    d = describe(lib, p, a.from_s, a.to_s, a.items, a.phase)
     if a.json:
         _json(d)
         return 0
@@ -102,8 +105,23 @@ def cmd_show(lib: Library, a) -> int:
     if d.get("window"):
         w = d["window"]
         print(f"window:   {w['from_s']}..{w['to_s']} s -> {w['samples']} samples ({w['first_s']}..{w['last_s']} s)")
+    if d["phases"]:
+        print("phases:   " + ", ".join(f"{x['kind']} {x['from_s']:g}-{x['to_s']:g}s" for x in d["phases"] if x["kind"] != "transition"))
     print()
     _print_items(d["items"])
+    if d["by_phase"] and not d.get("window"):
+        kinds = list(d["by_phase"])
+        print("\nby phase (avg, min-max):")
+        rows = [["Item"] + [f"{k} ({d['by_phase'][k]['samples']})" for k in kinds]]
+        for j, it in enumerate(d["items"]):
+            row = [it["name"]]
+            for k in kinds:
+                x = d["by_phase"][k]["items"][j]
+                row.append(f"{fmt_num(x['avg'], 2)} ({(x['min'] or 0.0):g}-{(x['max'] or 0.0):g})" if x["n"] else ", ".join(f"{t}x{c}" for t, c in x.get("text_values", {}).items()) or "-")
+            rows.append(row)
+        w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+        for r in rows:
+            print("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip())
     if d["hints"] and not d.get("window"):
         print("\nhints (simple rules, not a diagnosis):")
         for h in d["hints"]:
@@ -115,7 +133,7 @@ def cmd_show(lib: Library, a) -> int:
 
 def cmd_stats(lib: Library, a) -> int:
     p = _find(lib, a.name)
-    d = describe(lib, p, a.from_s, a.to_s, a.items)
+    d = describe(lib, p, a.from_s, a.to_s, a.items, a.phase)
     if a.json:
         _json({"name": d["name"], "window": d.get("window"), "items": d["items"]})
     else:
@@ -127,7 +145,7 @@ def cmd_data(lib: Library, a) -> int:
     p = _find(lib, a.name)
     rec = lib.recording(p)
     items = pick_items(rec, a.items)
-    rows = window(rec, a.from_s, a.to_s)
+    rows = window(rec, a.from_s, a.to_s, a.phase)
     head, out = data(rec, items, rows, max(1, a.every))
     if a.limit:
         out = out[: a.limit]
@@ -191,8 +209,24 @@ def cmd_set(lib: Library, a) -> int:
         fields["notes"] = a.notes or None
     if not fields:
         raise QueryError("nothing to set (use --car and/or --notes; an empty value clears it)")
+    if "car" in fields:
+        fields["car_source"] = "user" if fields["car"] else None
     lib.set_info(p.name, **fields)
-    print(f"{p.name}: " + ", ".join(f"{k}={v!r}" for k, v in fields.items()))
+    lib.remember_car(p.name, fields.get("car"))
+    print(f"{p.name}: " + ", ".join(f"{k}={v!r}" for k, v in fields.items() if k != "car_source"))
+    return 0
+
+
+def cmd_reports(lib: Library, a) -> int:
+    rows = lib.reports()
+    if a.json:
+        _json([{"file": str(p), "name": p.name, **info} for p, info in rows])
+        return 0
+    if not rows:
+        print("no Anyscan reports yet (they're copied from the phone with the recordings)")
+        return 0
+    for p, info in rows:
+        print(f"{(info.get('time') or '?')[:16].replace('T', ' ')}  {info.get('car', ''):<32} {info.get('vin', ''):<17}  {p}")
     return 0
 
 
@@ -295,7 +329,8 @@ def cmd_sync(lib: Library, a) -> int:
     if not a.watch:
         res = lib.sync()
         if a.json:
-            _json({"new": [str(p) for p in res.new], "copied_to_phone": res.pushed, "errors": res.errors,
+            _json({"new": [str(p) for p in res.new], "new_reports": [str(p) for p in res.new_reports], "labelled": res.labelled,
+                   "copied_to_phone": res.pushed, "errors": res.errors,
                    "devices": [{"serial": d.serial, "state": d.state, "model": d.model} for d in res.devices],
                    "recordings_on_phone": res.on_phone})
         else:
@@ -377,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     def win(p):
         p.add_argument("--from", dest="from_s", type=float, help="start, seconds from the first sample")
         p.add_argument("--to", dest="to_s", type=float, help="end, seconds from the first sample")
+        p.add_argument("--phase", choices=("idle", "raised", "off"), help="only samples in this engine phase (by RPM)")
 
     def items(p):
         p.add_argument("-i", "--item", dest="items", action="append", help="item index, name or part of a name (repeatable)")
@@ -428,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("phone", help="what adb sees")
     s.add_argument("--json", action="store_true")
     sub.add_parser("path", help="print the library folder")
+    s = sub.add_parser("reports", help="the PDF reports the Anyscan app saved (copied from the phone)")
+    s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     lib = Library(Path(a.library).expanduser() if a.library else None)
     if a.cmd == "path":
@@ -441,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     cmds = {"sync": cmd_sync, "list": cmd_list, "show": cmd_show, "stats": cmd_stats, "data": cmd_data,
             "compare": cmd_compare, "chart": cmd_chart, "export": cmd_export, "set": cmd_set,
-            "import": cmd_import, "phone": cmd_phone}
+            "import": cmd_import, "phone": cmd_phone, "reports": cmd_reports}
     try:
         return cmds[a.cmd](lib, a)
     except QueryError as e:

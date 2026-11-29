@@ -10,6 +10,7 @@ import java.util.zip.ZipOutputStream
 
 /** Same export formats as the desktop app (exports.py). */
 enum class Format(val label: String, val ext: String, val mime: String) {
+    PDF("PDF report", ".pdf", "application/pdf"),
     ORIGINAL("Original CSV", ".csv", "text/csv"),
     CLEAN("Readable CSV", ".csv", "text/csv"),
     XLSX("Excel workbook", ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
@@ -25,6 +26,7 @@ object Exports {
         Format.CLEAN -> " (readable)"
         Format.SUMMARY -> " summary"
         Format.PNG -> " chart"
+        Format.PDF -> " report"
         else -> ""
     } + f.ext
 
@@ -215,6 +217,7 @@ object Exports {
             Format.SUMMARY -> out.writeText(summary(rec, car, notes))
             Format.PNG -> Chart.renderPng(rec, out, chartItems ?: rec.items.indices.toList(), (if (car.isNotEmpty()) "$car · " else "") + rec.name, dark)
             Format.ZIP -> zip(listOf(Triple(rec, car, notes)), out)
+            Format.PDF -> Report.write(rec, out, car, notes, chartItems)
         }
         return out
     }
@@ -224,7 +227,7 @@ object Exports {
         ZipOutputStream(out.outputStream()).use { z ->
             val readme = StringBuilder("AnyScan recordings\n\n")
             for ((rec, car, notes) in recs) {
-                for (f in listOf(Format.ORIGINAL, Format.CLEAN, Format.XLSX, Format.SUMMARY, Format.PNG)) {
+                for (f in listOf(Format.PDF, Format.ORIGINAL, Format.CLEAN, Format.XLSX, Format.SUMMARY, Format.PNG)) {
                     val p = export(rec, f, File(tmp, defaultName(rec, f)), car, notes)
                     z.putNextEntry(ZipEntry("${safeName(rec.name)}/${safeName(p.name)}"))
                     p.inputStream().use { it.copyTo(z) }

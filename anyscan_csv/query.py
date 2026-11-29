@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .analysis import PHASE_NAMES, phase_rows, phases, synonyms
 from .hints import hints
 from .library import Library
 from .recording import Recording
@@ -55,17 +56,26 @@ def pick_items(rec: Recording, specs: list[str] | None) -> list[int]:
         else:
             exact = [it.index for it in rec.items if it.name.lower() == spec.lower()]
             idx = exact or [it.index for it in rec.items if spec.lower() in it.label.lower()]
+            if not idx:  # o2 -> oxygen, rpm -> engine speed, stft, ltft, map, ...
+                idx = [it.index for it in rec.items if any(w in it.label.lower() for w in synonyms(spec))]
         if not idx:
             raise QueryError(f"no item matches {spec!r}; items: " + "; ".join(f"{it.index}={it.name}" for it in rec.items))
         out += [i for i in idx if i not in out]
     return out
 
 
-def window(rec: Recording, from_s: float | None = None, to_s: float | None = None) -> list[int]:
-    """Sample indexes whose elapsed time (s from the first sample, pauses included) is in [from, to]."""
+def window(rec: Recording, from_s: float | None = None, to_s: float | None = None, phase: str | None = None) -> list[int]:
+    """Sample indexes whose elapsed time (s from the first sample, pauses included) is in [from, to],
+    and, with phase, only those in that engine phase (idle, raised, off)."""
     lo = -1e18 if from_s is None else from_s
     hi = 1e18 if to_s is None else to_s
-    return [i for i, t in enumerate(rec.elapsed) if lo <= t <= hi]
+    rows = [i for i, t in enumerate(rec.elapsed) if lo <= t <= hi]
+    if phase:
+        if phase not in PHASE_NAMES:
+            raise QueryError(f"phase must be one of {', '.join(PHASE_NAMES)}")
+        keep = set(phase_rows(rec, phase))
+        rows = [i for i in rows if i in keep]
+    return rows
 
 
 def _r(v, nd=4):
@@ -88,10 +98,10 @@ def item_summary(rec: Recording, idx: int, rows: list[int] | None = None) -> dic
     return d
 
 
-def describe(lib: Library, path: Path, from_s=None, to_s=None, items: list[str] | None = None) -> dict:
+def describe(lib: Library, path: Path, from_s=None, to_s=None, items: list[str] | None = None, phase: str | None = None) -> dict:
     rec = lib.recording(path)
     info = lib.info(path.name)
-    rows = window(rec, from_s, to_s) if (from_s is not None or to_s is not None) else None
+    rows = window(rec, from_s, to_s, phase) if (from_s is not None or to_s is not None or phase) else None
     idx = pick_items(rec, items)
     d = {
         "name": rec.name,
@@ -109,13 +119,25 @@ def describe(lib: Library, path: Path, from_s=None, to_s=None, items: list[str] 
         "pauses": [{"at_s": _r(p.at_s, 2), "length_s": _r(p.length_s, 2)} for p in rec.pauses],
         "items": [item_summary(rec, i, rows) for i in idx],
         "hints": [{"level": h.level, "title": h.title, "detail": h.detail, "items": list(h.items)} for h in hints(rec)],
+        "phases": [{"kind": p.kind, "from_s": _r(p.from_s, 2), "to_s": _r(p.to_s, 2), "samples": len(p.rows), "rpm_avg": _r(p.rpm_avg, 0)} for p in phases(rec)],
+        "by_phase": by_phase(rec, idx),
         "warnings": rec.warnings,
     }
     if rows is not None:
         el = rec.elapsed
-        d["window"] = {"from_s": from_s, "to_s": to_s, "samples": len(rows),
+        d["window"] = {"from_s": from_s, "to_s": to_s, "phase": phase, "samples": len(rows),
                        "first_s": _r(el[rows[0]], 3) if rows else None, "last_s": _r(el[rows[-1]], 3) if rows else None}
     return d
+
+
+def by_phase(rec: Recording, idx: list[int] | None = None) -> dict:
+    """Per-item stats for each engine phase that has samples (idle / raised / off)."""
+    out = {}
+    for kind in ("idle", "raised", "off"):
+        rows = phase_rows(rec, kind)
+        if len(rows) >= 3:
+            out[kind] = {"samples": len(rows), "items": [item_summary(rec, i, rows) for i in (idx if idx is not None else range(len(rec.items)))]}
+    return out if len(out) > 1 else {}
 
 
 def data(rec: Recording, items: list[int], rows: list[int], every: int = 1) -> tuple[list[str], list[list]]:

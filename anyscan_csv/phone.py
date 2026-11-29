@@ -90,6 +90,34 @@ def shell(serial: str, script: str, timeout: float = 20, check: bool = True) -> 
     return _run(["-s", serial, "shell", script], timeout=timeout, check=check)
 
 
+COMPANION_PKG = "io.github.lell0.anyscancsv"
+
+
+def has_companion_app(serial: str) -> bool:
+    """True when the AnyScan CSV Android app is installed: it makes its own Download/AnyScan copies."""
+    out = shell(serial, f"pm path {COMPANION_PKG}", check=False, timeout=10)
+    return "package:" in out
+
+
+@dataclass
+class Extras:
+    vin_logs: list[RemoteFile]   # Diagnosis/traces/LXH_VINSCAN-*/*.log (plain text, "VIN=...")
+    reports: list[RemoteFile]    # Diagnosis/Reports/*.pdf (reports the app saved)
+
+
+def list_extras(serial: str) -> Extras:
+    script = (f"for a in {APPS_GLOB}; do [ -d \"$a\" ] || continue; "
+              "for f in \"$a\"/files/Diagnosis/traces/LXH_VINSCAN-*/*.log; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && echo \"V $(stat -c '%s %Y' \"$f\") $f\"; done; "
+              "for f in \"$a\"/files/Diagnosis/Reports/*.pdf; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && echo \"R $(stat -c '%s %Y' \"$f\") $f\"; done; done; echo END")
+    out = shell(serial, script, timeout=25)
+    ex = Extras([], [])
+    for line in out.splitlines():
+        m = re.match(r"^([VR]) (\d+) (\d+) (/.+)$", line)
+        if m:
+            (ex.vin_logs if m[1] == "V" else ex.reports).append(RemoteFile(m[4], int(m[2]), int(m[3])))
+    return ex
+
+
 def list_recordings(serial: str) -> tuple[int, list[RemoteFile]] | None:
     """(phone time, recordings) from every XTOOL app on the phone (Anyscan+ and its variants),
     or None when none of them is installed. An app that hasn't saved a recording yet has no
